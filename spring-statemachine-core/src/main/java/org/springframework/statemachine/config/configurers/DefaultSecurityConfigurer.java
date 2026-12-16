@@ -76,6 +76,7 @@ public class DefaultSecurityConfigurer<S, E>
 			eventSecurityRule = new SecurityRule();
 		}
 		eventSecurityRule.setAttributes(SecurityRule.commaDelimitedListToSecurityAttributes(attributes));
+		eventSecurityRule.setComparisonType(match != null ? match : ComparisonType.ANY);
 		return this;
 	}
 
@@ -94,6 +95,7 @@ public class DefaultSecurityConfigurer<S, E>
 			transitionSecurityRule = new SecurityRule();
 		}
 		transitionSecurityRule.setAttributes(SecurityRule.commaDelimitedListToSecurityAttributes(attributes));
+		transitionSecurityRule.setComparisonType(match != null ? match : ComparisonType.ANY);
 		return this;
 	}
 

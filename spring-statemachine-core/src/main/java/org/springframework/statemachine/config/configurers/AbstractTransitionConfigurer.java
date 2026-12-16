@@ -152,6 +152,7 @@ public abstract class AbstractTransitionConfigurer<S, E> extends
 			securityRule = new SecurityRule();
 		}
 		securityRule.setAttributes(SecurityRule.commaDelimitedListToSecurityAttributes(attributes));
+		securityRule.setComparisonType(match != null ? match : ComparisonType.ANY);
 	}
 
 	protected void setSecurityRule(String expression) {
