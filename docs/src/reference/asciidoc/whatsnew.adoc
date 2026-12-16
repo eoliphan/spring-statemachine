@@ -86,3 +86,12 @@ Spring Statemachine 4.0.x requires Java 17+ and focuses on the support of Spring
 This release includes several dependencies and documentation updates, as well as some bug fixes.
 
 The samples have been updated, and the dependency to Spring Shell has been removed from the project.
+
+== In 5.0 (development)
+
+This community fork targets Spring Boot 4.2 and keeps Java 17 as its minimum.
+Repository auto-configuration uses the Boot 4 data modules. Applications using
+state machine security need the Spring Security access module (see <<sm-security>>).
+
+Directly constructed machines now detect shallow history during initialization.
+Redis context repositories reuse Kryo instances across threads within each repository.

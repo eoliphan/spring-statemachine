@@ -1,6 +1,10 @@
 [[sm-security]]
 == State Machine Security
 
+For Spring Security 7, add `org.springframework.security:spring-security-access`
+when using state machine security. It supplies the decision managers and voters
+used by `withSecurity()`. Spring Boot manages its version.
+
 Security features are built atop of functionality from
 {spring-security-site}[Spring Security]. Security features are
 handy when it is required to protect part of a state machine

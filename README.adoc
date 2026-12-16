@@ -1,37 +1,32 @@
-= Spring Statemachine is no longer maintained
+= Spring Statemachine for Spring Boot 4
 
-Please refer to the https://spring.io/blog/2025/04/21/spring-cloud-data-flow-commercial[announcement] for more information.
+This independent fork of https://github.com/spring-attic/spring-statemachine[Spring Statemachine]
+keeps the full multi-module project, including the starter, data stores, UML support, and samples.
+The `boot4` branch targets Spring Boot 4.2.0, Spring Framework 7.1 and Java 17 or later.
+Version `5.0.0-SNAPSHOT` is a development build. No release has been published by this fork.
 
-= Spring Statemachine
+== Migrating from 4.0.2
 
-image:https://github.com/spring-projects/spring-statemachine/workflows/CI/badge.svg[link="https://github.com/spring-projects/spring-statemachine/actions"] (GitHub default) image:https://img.shields.io/badge/Revved%20up%20by-Develocity-06A0CE?logo=Gradle&labelColor=02303A["Revved up by Develocity", link="https://ge.spring.io/scans?&search.rootProjectNames=spring-statemachine"]
+* Use the Spring Boot 4.2 dependency platform. The starter artifact is `org.springframework.statemachine:spring-statemachine-starter`.
+* If you use `withSecurity()` or custom decision voters, add `org.springframework.security:spring-security-access` to your application. Spring Security 7 moved the voter API into this optional module.
+* For persistence, include the matching Boot data starter alongside the Statemachine JPA, MongoDB or Redis module.
+* Existing JSON persistence code still uses Jackson 2. Test restoration against a copy of your data before upgrading.
 
-The Spring Statemachine project aims to provide a common infrastructure
-to work with state machine concepts in Spring applications.
+== Testing
 
-It is advised to check the actual state of this project by referring to
-the latest releases found on
-https://projects.spring.io/spring-statemachine/[Spring
-Statemachine Project Page].
-The git repo default branch may be relatively unstable when new features are
-added into the source code.
+Run `./gradlew test` for the default suite. For integration coverage, start disposable Redis and MongoDB instances on localhost ports 6379 and 27017 before running the build.
+The integration tests clear repository data. Use dedicated instances and run one build at a time.
+Use `./gradlew test --rerun-tasks` after changing which services are available.
+The default suite excludes tests tagged `smoke`.
 
-== Code of Conduct
-This project adheres to the Contributor Covenant
-link:CODE_OF_CONDUCT.adoc[code of conduct].
-By participating, you  are expected to uphold this code. Please report
-unacceptable behavior to spring-code-of-conduct@pivotal.io.
+== Community work
 
-== Downloading Artifacts
-See
-https://github.com/spring-projects/spring-framework/wiki/Downloading-Spring-artifacts[downloading
-Spring artifacts] for Maven repository information.
-
-== Documentation
-https://projects.spring.io/spring-statemachine/[The Spring
-Statemachine Project Page] contains links to currently available
-JavaDoc and Reference Documentation for particular releases and
-versions.
+The https://github.com/codamind/spring-statemachine-core-community[Codamind fork]
+demonstrates the Framework 7 SpEL accessor and an alternative security API based on authorization managers.
+This fork retains the voter API for compatibility.
+The https://github.com/unibas-medfak/universe-statemachine/commit/28bd71f7[shallow history correction]
+and https://github.com/unibas-medfak/universe-statemachine/commit/ce9d095e[factory builder change]
+were adapted from Martin Imobersteg’s work on Universe Statemachine.
 
 == Samples
 Samples can be found under `spring-statemachine-samples`. Check
@@ -54,36 +49,23 @@ Be sure that your `JAVA_HOME` environment variable points to the
 === Check out sources
 [indent=0]
 ----
-git clone git@github.com:spring-projects/spring-statemachine.git
+git clone --branch boot4 https://github.com/eoliphan/spring-statemachine.git
+cd spring-statemachine
 ----
 
 === Install all spring-\* jars into your local Maven cache
 [indent=0]
 ----
-./gradlew install
+./gradlew publishToMavenLocal
 ----
 
-=== Compile and test; build all jars, distribution zips, and docs
+=== Compile, test and package the modules
 [indent=0]
 ----
 ./gradlew build
 ----
 
 Discover more commands with `./gradlew tasks`.
-See also the
-https://github.com/spring-projects/spring-framework/wiki/Gradle-build-and-release-FAQ[Gradle
-build and release FAQ].
-
-== Contributing
-https://help.github.com/send-pull-requests[Pull requests] are welcome;
-see the
-https://github.com/spring-projects/spring-statemachine/blob/master/CONTRIBUTING.md[contributor
-guidelines] for details.
-
-If you want to contribute, search github tickets marked with `help
-wanted` or come up with your own ticket but please first open a ticket
-to discuss in order to avoid duplicate work on a topic or issue. Nobody
-wants to see the same work done twice!
 
 == License
 Spring Statemachine is Open Source software released under the
