@@ -7,8 +7,6 @@ plugins {
 description = 'Spring Statemachine'
 
 repositories {
-	maven { url 'https://repo.spring.io/snapshot' }
-	maven { url 'https://repo.spring.io/release' }
 	mavenCentral()
 }
 
@@ -16,8 +14,6 @@ allprojects {
 	group = 'org.springframework.statemachine'
 
 	repositories {
-		maven { url 'https://repo.spring.io/snapshot' }
-		maven { url 'https://repo.spring.io/release' }
 		mavenCentral()
 	}
 

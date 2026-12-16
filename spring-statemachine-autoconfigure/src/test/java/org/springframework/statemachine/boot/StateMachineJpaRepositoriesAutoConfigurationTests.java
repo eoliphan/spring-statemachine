@@ -19,9 +19,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.autoconfigure.data.jpa.JpaRepositoriesAutoConfiguration;
-import org.springframework.boot.autoconfigure.jdbc.EmbeddedDataSourceConfiguration;
-import org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration;
+import org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration;
+import org.springframework.boot.jdbc.autoconfigure.EmbeddedDataSourceConfiguration;
+import org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration;
 import org.springframework.boot.test.util.TestPropertyValues;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Configuration;
@@ -47,7 +47,7 @@ public class StateMachineJpaRepositoriesAutoConfigurationTests {
 		context.register(
 				EmbeddedDataSourceConfiguration.class,
 				HibernateJpaAutoConfiguration.class,
-				JpaRepositoriesAutoConfiguration.class,
+				DataJpaRepositoriesAutoConfiguration.class,
 				StateMachineJpaRepositoriesAutoConfiguration.class);
 
 		context.refresh();

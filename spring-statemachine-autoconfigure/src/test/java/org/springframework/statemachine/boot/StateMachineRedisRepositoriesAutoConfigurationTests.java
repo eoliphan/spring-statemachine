@@ -19,8 +19,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
-import org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration;
+import org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration;
+import org.springframework.boot.data.redis.autoconfigure.DataRedisRepositoriesAutoConfiguration;
 import org.springframework.boot.test.util.TestPropertyValues;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Configuration;
@@ -44,8 +44,8 @@ public class StateMachineRedisRepositoriesAutoConfigurationTests {
 		context = new AnnotationConfigApplicationContext();
 		context.register(TestConfiguration.class);
 		context.register(
-				RedisAutoConfiguration.class,
-				RedisRepositoriesAutoConfiguration.class,
+				DataRedisAutoConfiguration.class,
+				DataRedisRepositoriesAutoConfiguration.class,
 				StateMachineRedisRepositoriesAutoConfiguration.class);
 
 		context.refresh();

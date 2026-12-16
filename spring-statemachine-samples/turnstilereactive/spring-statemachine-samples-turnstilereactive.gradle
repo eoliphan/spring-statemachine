@@ -17,6 +17,7 @@ dependencies {
 	testImplementation 'org.hamcrest:hamcrest-core'
 	testImplementation 'org.hamcrest:hamcrest-library'
 	testImplementation 'org.springframework.boot:spring-boot-test'
+	testImplementation 'org.springframework.boot:spring-boot-webtestclient'
 	testImplementation 'org.springframework:spring-test'
 	testImplementation 'io.projectreactor:reactor-test'
 	testImplementation 'org.assertj:assertj-core'

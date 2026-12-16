@@ -67,11 +67,8 @@ class JavaConventions {
 			if (!args.contains("-parameters")) {
 				args.add("-parameters");
 			}
-			if (project.hasProperty("toolchainVersion")) {
-				compile.setSourceCompatibility(SOURCE_AND_TARGET_COMPATIBILITY);
-				compile.setTargetCompatibility(SOURCE_AND_TARGET_COMPATIBILITY);
-			}
-			else if (buildingWithJava17(project)) {
+			compile.getOptions().getRelease().set(Integer.parseInt(SOURCE_AND_TARGET_COMPATIBILITY));
+			if (buildingWithJava17(project)) {
 				args.addAll(Arrays.asList("-Xdoclint:none"));
 				// TODO: When we're without javadoc errors
 				// args.addAll(Arrays.asList("-Werror", "-Xlint:unchecked", "-Xlint:deprecation", "-Xlint:rawtypes",

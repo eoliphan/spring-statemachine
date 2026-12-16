@@ -19,8 +19,8 @@ import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.autoconfigure.data.mongo.MongoRepositoriesAutoConfiguration;
-import org.springframework.boot.autoconfigure.domain.EntityScan;
+import org.springframework.boot.data.mongodb.autoconfigure.DataMongoRepositoriesAutoConfiguration;
+import org.springframework.boot.persistence.autoconfigure.EntityScan;
 import org.springframework.data.mongodb.repository.config.EnableMongoRepositories;
 import org.springframework.statemachine.data.mongodb.MongoDbRepositoryState;
 import org.springframework.statemachine.data.mongodb.MongoDbStateRepository;
@@ -28,7 +28,7 @@ import org.springframework.statemachine.data.mongodb.MongoDbStateRepository;
 /**
  * {@link EnableAutoConfiguration Auto-configuration} for MongoDb repositories and Entity classes.
  */
-@AutoConfiguration(after = MongoRepositoriesAutoConfiguration.class)
+@AutoConfiguration(after = DataMongoRepositoriesAutoConfiguration.class)
 @ConditionalOnClass(MongoDbStateRepository.class)
 @ConditionalOnProperty(prefix = "spring.statemachine.data.mongo.repositories", name = "enabled", havingValue = "true", matchIfMissing = true)
 @EntityScan(basePackageClasses = {MongoDbRepositoryState.class})

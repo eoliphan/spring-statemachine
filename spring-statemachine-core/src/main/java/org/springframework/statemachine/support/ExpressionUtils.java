@@ -19,7 +19,7 @@ import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.context.expression.BeanFactoryResolver;
-import org.springframework.context.expression.MapAccessor;
+import org.springframework.expression.spel.support.MapAccessor;
 import org.springframework.core.convert.ConversionService;
 import org.springframework.expression.spel.support.StandardEvaluationContext;
 import org.springframework.expression.spel.support.StandardTypeConverter;
@@ -47,7 +47,7 @@ public abstract class ExpressionUtils {
 	private static StandardEvaluationContext createStandardEvaluationContext(ConversionService conversionService,
 			BeanFactory beanFactory) {
 		StandardEvaluationContext evaluationContext = new StandardEvaluationContext();
-		evaluationContext.addPropertyAccessor(new MapAccessor());
+		evaluationContext.addPropertyAccessor(new MapAccessor(true));
 		if (conversionService != null) {
 			evaluationContext.setTypeConverter(new StandardTypeConverter(conversionService));
 		}

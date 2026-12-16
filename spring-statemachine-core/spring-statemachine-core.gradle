@@ -10,7 +10,7 @@ dependencies {
 	api('org.springframework:spring-messaging')
 	api('org.springframework:spring-context')
 	api('io.projectreactor:reactor-core')
-	optional 'org.springframework.security:spring-security-core'
+	optional 'org.springframework.security:spring-security-access'
 	compileOnly 'com.google.code.findbugs:jsr305'
 	testImplementation 'org.springframework:spring-web'
 	testImplementation 'org.springframework:spring-webmvc'

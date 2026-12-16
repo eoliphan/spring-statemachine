@@ -10,7 +10,6 @@ dependencies {
 	api platform("org.springframework.boot:spring-boot-dependencies:$springBootVersion")
 	constraints {
 		api "log4j:log4j:$log4jVersion"
-        api "jakarta.persistence:jakarta.persistence-api:$jakartaPersistenceVersion"
 		api "com.esotericsoftware:kryo-shaded:$kryoVersion"
 		api "org.eclipse.uml2:uml:$eclipseUml2UmlVersion"
 		api "org.eclipse.uml2:types:$eclipseUml2TypesVersion"
@@ -23,6 +22,5 @@ dependencies {
 		api "org.awaitility:awaitility:$awaitilityVersion"
 		api "io.projectreactor.tools:blockhound:$reactorBlockHoundVersion"
 		api "io.projectreactor.tools:blockhound-junit-platform:$reactorBlockHoundVersion"
-		api "org.mongodb:mongodb-driver-sync:$mongoDriverSyncVersion"
 	}
 }

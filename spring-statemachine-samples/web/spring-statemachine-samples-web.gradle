@@ -9,6 +9,7 @@ dependencies {
 	implementation project(':spring-statemachine-samples-common')
 	implementation project(':spring-statemachine-cluster')
 	implementation('org.springframework.boot:spring-boot-starter-security')
+	implementation 'org.springframework.security:spring-security-access'
 	implementation('org.springframework.boot:spring-boot-starter-web')
 	implementation('org.springframework.boot:spring-boot-starter-websocket')
 	implementation('org.springframework:spring-webmvc')

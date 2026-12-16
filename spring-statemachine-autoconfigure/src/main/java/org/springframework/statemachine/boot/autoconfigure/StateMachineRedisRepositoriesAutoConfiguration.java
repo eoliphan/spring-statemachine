@@ -19,8 +19,8 @@ import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration;
-import org.springframework.boot.autoconfigure.domain.EntityScan;
+import org.springframework.boot.data.redis.autoconfigure.DataRedisRepositoriesAutoConfiguration;
+import org.springframework.boot.persistence.autoconfigure.EntityScan;
 import org.springframework.data.redis.repository.configuration.EnableRedisRepositories;
 import org.springframework.statemachine.data.redis.RedisRepositoryState;
 import org.springframework.statemachine.data.redis.RedisStateRepository;
@@ -28,7 +28,7 @@ import org.springframework.statemachine.data.redis.RedisStateRepository;
 /**
  * {@link EnableAutoConfiguration Auto-configuration} for Redis repositories and Entity classes.
  */
-@AutoConfiguration(after = RedisRepositoriesAutoConfiguration.class)
+@AutoConfiguration(after = DataRedisRepositoriesAutoConfiguration.class)
 @ConditionalOnClass(RedisStateRepository.class)
 @ConditionalOnProperty(prefix = "spring.statemachine.data.redis.repositories", name = "enabled", havingValue = "true", matchIfMissing = true)
 @EntityScan(basePackageClasses = {RedisRepositoryState.class})

@@ -35,8 +35,9 @@ public class EnabledOnRedisCondition implements ExecutionCondition {
 		try {
 			connectionFactory = new JedisConnectionFactory();
 			connectionFactory.afterPropertiesSet();
-			connectionFactory.getConnection().close();
-			return ENABLED_ON_REDIS;
+			try (var connection = connectionFactory.getConnection()) {
+				return "PONG".equals(connection.ping()) ? ENABLED_ON_REDIS : DISABLED_ON_REDIS;
+			}
 		} catch (Exception e) {
 		} finally {
 			if (connectionFactory != null) {
