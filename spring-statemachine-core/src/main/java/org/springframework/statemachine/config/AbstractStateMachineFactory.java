@@ -161,8 +161,17 @@ public abstract class AbstractStateMachineFactory<S, E> extends LifecycleObjectS
 	 * @param machineId represent a user Id, up to you to set what you want.
 	 * @return a {@link StateMachine}
 	 */
-	@SuppressWarnings("unchecked")
 	public StateMachine<S, E> getStateMachine(UUID uuid, String machineId) {
+		return buildStateMachine(uuid, machineId, true);
+	}
+
+	@Override
+	public StateMachine<S, E> getStateMachineWithoutAutoStartup(String machineId) {
+		return buildStateMachine(null, machineId, false);
+	}
+
+	@SuppressWarnings("unchecked")
+	private StateMachine<S, E> buildStateMachine(UUID uuid, String machineId, boolean allowAutoStartup) {
 		ArrayList<StateMachine<S, E>> machines = new ArrayList<>();
 
 		StateMachineModel<S, E> stateMachineModel = resolveStateMachineModel(machineId);
@@ -230,7 +239,7 @@ public abstract class AbstractStateMachineFactory<S, E> extends LifecycleObjectS
 
 					machine = buildMachine(machineMap, stateMap, holderList, regionStateDatas, transitionsData,
 							resolveBeanFactory(stateMachineModel), contextEvents, defaultExtendedState,
-							stateMachineModel.getTransitionsData(), mId, null, stateMachineModel);
+							stateMachineModel.getTransitionsData(), mId, null, stateMachineModel, allowAutoStartup);
 					regionStack.push(new MachineStackItem<S, E>(machine));
 					machines.add(machine);
 				}
@@ -263,7 +272,7 @@ public abstract class AbstractStateMachineFactory<S, E> extends LifecycleObjectS
 			} else {
 				machine = buildMachine(machineMap, stateMap, holderList, stateDatas, transitionsData,
 						resolveBeanFactory(stateMachineModel), contextEvents, defaultExtendedState,
-						stateMachineModel.getTransitionsData(), machineId, uuid, stateMachineModel);
+						stateMachineModel.getTransitionsData(), machineId, uuid, stateMachineModel, allowAutoStartup);
 				machines.add(machine);
 				if (peek.isInitial() || (!peek.isInitial() && !machineMap.containsKey(peek.getParent()))) {
 					machineMap.put(peek.getParent(), machine);
@@ -360,7 +369,7 @@ public abstract class AbstractStateMachineFactory<S, E> extends LifecycleObjectS
 			holderItem.value.setState(stateMap.get(holderItem.key));
 		}
 
-		return delegateAutoStartup(machine);
+		return allowAutoStartup ? delegateAutoStartup(machine) : machine;
 	}
 
 	private static class RegionPersistingInterceptorAdapter<S, E> extends StateMachineInterceptorAdapter<S, E> {
@@ -561,7 +570,7 @@ public abstract class AbstractStateMachineFactory<S, E> extends LifecycleObjectS
 			List<HolderListItem<S, E>> holderList, Collection<StateData<S, E>> stateDatas,
 			Collection<TransitionData<S, E>> transitionsData, BeanFactory beanFactory, Boolean contextEvents,
 			DefaultExtendedState defaultExtendedState, TransitionsData<S, E> stateMachineTransitions, String machineId,
-			UUID uuid, StateMachineModel<S, E> stateMachineModel) {
+			UUID uuid, StateMachineModel<S, E> stateMachineModel, boolean allowAutoStartup) {
 		State<S, E> state = null;
 		State<S, E> initialState = null;
 		PseudoState<S, E> historyState = null;
@@ -578,7 +587,9 @@ public abstract class AbstractStateMachineFactory<S, E> extends LifecycleObjectS
 				// it already. stays null if we don't have one.
 				stateMachine = stateData.getSubmachine();
 				if (stateMachine == null && stateData.getSubmachineFactory() != null) {
-					stateMachine = stateData.getSubmachineFactory().getStateMachine(machineId);
+					StateMachineFactory<S, E> factory = stateData.getSubmachineFactory();
+					stateMachine = allowAutoStartup ? factory.getStateMachine(machineId)
+							: factory.getStateMachineWithoutAutoStartup(machineId);
 				}
 			}
 			state = stateMap.get(stateData.getState());

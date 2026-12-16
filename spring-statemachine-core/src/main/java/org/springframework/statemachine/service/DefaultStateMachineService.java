@@ -88,7 +88,8 @@ public class DefaultStateMachineService<S, E> implements StateMachineService<S, 
 			stateMachine = machines.get(machineId);
 			if (stateMachine == null) {
 				log.info("Getting new machine from factory with id " + machineId);
-				stateMachine = stateMachineFactory.getStateMachine(machineId);
+				// The initial transition can write through the runtime persister before restore.
+				stateMachine = stateMachineFactory.getStateMachineWithoutAutoStartup(machineId);
 				if (stateMachinePersist != null) {
 					try {
 						StateMachineContext<S, E> stateMachineContext = stateMachinePersist.read(machineId);

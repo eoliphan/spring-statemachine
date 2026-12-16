@@ -51,6 +51,18 @@ public interface StateMachineFactory<S, E> {
 	StateMachine<S, E> getStateMachine(String machineId);
 
 	/**
+	 * Build a machine for a caller that manages startup, for example after restoring
+	 * persisted state. Factories that automatically start machines must override
+	 * this method to suppress startup for this instance.
+	 *
+	 * @param machineId the machine id
+	 * @return a new state machine instance
+	 */
+	default StateMachine<S, E> getStateMachineWithoutAutoStartup(String machineId) {
+		return getStateMachine(machineId);
+	}
+
+	/**
 	 * Build a new {@link StateMachine} instance
 	 * with a given machine uuid.
 	 *
