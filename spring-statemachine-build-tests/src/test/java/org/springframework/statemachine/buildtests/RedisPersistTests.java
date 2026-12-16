@@ -21,6 +21,10 @@ import static org.springframework.statemachine.TestUtils.doStartAndAssert;
 import static org.springframework.statemachine.TestUtils.resolveFactory;
 import static org.springframework.statemachine.TestUtils.resolvePersister;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -39,6 +43,7 @@ import org.springframework.statemachine.data.redis.RedisStateMachineContextRepos
 import org.springframework.statemachine.data.redis.RedisStateMachinePersister;
 import org.springframework.statemachine.persist.RepositoryStateMachinePersist;
 import org.springframework.statemachine.persist.StateMachinePersister;
+import org.springframework.statemachine.support.DefaultStateMachineContext;
 
 @EnabledOnRedis
 public class RedisPersistTests extends AbstractBuildTests {
@@ -46,6 +51,22 @@ public class RedisPersistTests extends AbstractBuildTests {
 	@Override
 	protected AnnotationConfigApplicationContext buildContext() {
 		return new AnnotationConfigApplicationContext();
+	}
+
+	@Test
+	public void reusesSerializerAcrossWorkerThreads() throws Exception {
+		context.register(RedisConfig.class);
+		context.refresh();
+		AtomicInteger instances = new AtomicInteger();
+		var repository = new RedisStateMachineContextRepository<String, String>(
+				context.getBean(RedisConnectionFactory.class), "ssm:pool-test:", kryo -> instances.incrementAndGet());
+		repository.save(new DefaultStateMachineContext<>("ready", "go", null, null), "machine");
+
+		var restored = CompletableFuture.supplyAsync(() -> repository.getContext("machine")).get(10, TimeUnit.SECONDS);
+
+		assertThat(restored.getState()).isEqualTo("ready");
+		assertThat(restored.getEvent()).isEqualTo("go");
+		assertThat(instances.get()).isOne();
 	}
 
 	@Test

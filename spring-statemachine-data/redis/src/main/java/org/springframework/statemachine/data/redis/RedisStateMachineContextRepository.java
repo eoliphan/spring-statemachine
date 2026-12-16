@@ -15,8 +15,6 @@
  */
 package org.springframework.statemachine.data.redis;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.util.function.Consumer;
 
 import org.springframework.data.redis.connection.RedisConnectionFactory;
@@ -31,6 +29,7 @@ import org.springframework.util.Assert;
 import com.esotericsoftware.kryo.Kryo;
 import com.esotericsoftware.kryo.io.Input;
 import com.esotericsoftware.kryo.io.Output;
+import com.esotericsoftware.kryo.pool.KryoPool;
 
 /**
  * A {@link StateMachineContextRepository} backed by a redis and kryo serialization.
@@ -59,7 +58,7 @@ public class RedisStateMachineContextRepository<S, E> implements StateMachineCon
 	 */
 	public static final String DEFAULT_KEY_NAMESPACE = "ssm:context:";
 
-	private final ThreadLocal<Kryo> kryoThreadLocal;
+	private final KryoPool kryoPool;
 
 	private final RedisOperations<String,byte[]> redisOperations;
 
@@ -105,14 +104,14 @@ public class RedisStateMachineContextRepository<S, E> implements StateMachineCon
 		Assert.notNull(keyNamespace, "Key namespace must not be null");
 		this.redisOperations = createDefaultTemplate(redisConnectionFactory);
 		this.keyNamespace = keyNamespace;
-		this.kryoThreadLocal = ThreadLocal.withInitial(() -> {
+		this.kryoPool = new KryoPool.Builder(() -> {
 			Kryo kryo = new Kryo();
 			KryoStateMachineSerialisationDefaults.registerDefaults(kryo);
 			if (kryoCustomizer != null) {
 				kryoCustomizer.accept(kryo);
 			}
 			return kryo;
-		});
+		}).build();
 	}
 
 	@Override
@@ -140,12 +139,12 @@ public class RedisStateMachineContextRepository<S, E> implements StateMachineCon
 	}
 
 	private byte[] serialize(StateMachineContext<S, E> context) {
-		Kryo kryo = kryoThreadLocal.get();
-		ByteArrayOutputStream out = new ByteArrayOutputStream();
-		Output output = new Output(out);
-		kryo.writeObject(output, context);
-		output.close();
-		return out.toByteArray();
+		return kryoPool.run(kryo -> {
+			try (Output output = new Output(4096, -1)) {
+				kryo.writeObject(output, context);
+				return output.toBytes();
+			}
+		});
 	}
 
 	@SuppressWarnings("unchecked")
@@ -153,10 +152,11 @@ public class RedisStateMachineContextRepository<S, E> implements StateMachineCon
 		if (data == null || data.length == 0) {
 			return null;
 		}
-		Kryo kryo = kryoThreadLocal.get();
-		ByteArrayInputStream in = new ByteArrayInputStream(data);
-		Input input = new Input(in);
-		return kryo.readObject(input, StateMachineContext.class);
+		return kryoPool.run(kryo -> {
+			try (Input input = new Input(data)) {
+				return kryo.readObject(input, StateMachineContext.class);
+			}
+		});
 	}
 
 }
