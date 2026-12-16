@@ -17,6 +17,8 @@ package org.springframework.statemachine.state;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Configuration;
@@ -34,6 +36,18 @@ public class HistoryStateTests extends AbstractStateMachineTests {
 	@Override
 	protected AnnotationConfigApplicationContext buildContext() {
 		return new AnnotationConfigApplicationContext();
+	}
+
+	@Test
+	public void detectsShallowHistoryWithoutFactory() {
+		State<String, String> initial = new ObjectState<>("initial", new DefaultPseudoState<>(PseudoStateKind.INITIAL));
+		HistoryPseudoState<String, String> history = new HistoryPseudoState<>(PseudoStateKind.HISTORY_SHALLOW, new StateHolder<>(initial));
+		State<String, String> marker = new ObjectState<>("history", history);
+		ObjectStateMachine<String, String> machine = new ObjectStateMachine<>(List.of(initial, marker), List.of(), initial);
+
+		machine.afterPropertiesSet();
+
+		assertThat(machine.getHistoryState()).isSameAs(history);
 	}
 
 	@Test
