@@ -1,20 +1,20 @@
-= Spring Statemachine is no longer maintained
+= Spring Statemachine for Spring Boot 4
 
-Please refer to the https://spring.io/blog/2025/04/21/spring-cloud-data-flow-commercial[announcement] for more information.
+This independent fork continues development of https://github.com/spring-attic/spring-statemachine[Spring Statemachine].
+Active development happens on https://github.com/eoliphan/spring-statemachine/tree/boot4[`boot4`].
+The `main` branch preserves the archived upstream code.
 
-= Spring Statemachine
+== Our goals
 
-image:https://github.com/spring-projects/spring-statemachine/workflows/CI/badge.svg[link="https://github.com/spring-projects/spring-statemachine/actions"] (GitHub default) image:https://img.shields.io/badge/Revved%20up%20by-Develocity-06A0CE?logo=Gradle&labelColor=02303A["Revved up by Develocity", link="https://ge.spring.io/scans?&search.rootProjectNames=spring-statemachine"]
+* Bring the backlog of confirmed legacy bugs to zero, with a regression test for every fix.
+* Verify the same persistence behavior across in-memory, JPA, Redis, and MongoDB stores.
+* Expand property-based testing to explore sequences of events, resets, and restores.
+* Use mutation testing to find defects that the test suite would miss.
+* Apply formal verification to lifecycle and persistence rules, such as restoring saved state before startup can overwrite it.
 
-The Spring Statemachine project aims to provide a common infrastructure
-to work with state machine concepts in Spring applications.
+Follow https://github.com/eoliphan/spring-statemachine/issues/1[the roadmap] or see the https://github.com/eoliphan/spring-statemachine/tree/boot4#readme[Boot 4 build and migration instructions].
 
-It is advised to check the actual state of this project by referring to
-the latest releases found on
-https://projects.spring.io/spring-statemachine/[Spring
-Statemachine Project Page].
-The git repo default branch may be relatively unstable when new features are
-added into the source code.
+The sections below describe the archived upstream project.
 
 == Code of Conduct
 This project adheres to the Contributor Covenant
