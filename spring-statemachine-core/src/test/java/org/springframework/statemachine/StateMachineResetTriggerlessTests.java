@@ -24,6 +24,7 @@ import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -31,6 +32,10 @@ import org.springframework.context.Lifecycle;
 import org.springframework.statemachine.config.StateMachineBuilder;
 import org.springframework.statemachine.guard.Guard;
 import org.springframework.statemachine.listener.StateMachineListenerAdapter;
+import org.springframework.statemachine.persist.DefaultStateMachinePersister;
+import org.springframework.statemachine.state.DefaultPseudoState;
+import org.springframework.statemachine.state.ObjectState;
+import org.springframework.statemachine.state.PseudoStateKind;
 import org.springframework.statemachine.state.State;
 import org.springframework.statemachine.support.DefaultStateMachineContext;
 import org.springframework.statemachine.transition.Transition;
@@ -298,7 +303,105 @@ class StateMachineResetTriggerlessTests {
 			assertThat(count(subListener.changedToStates, "s4")).isEqualTo(1);
 			assertThat(subListener.errors).isEmpty();
 		} finally {
-			stop(parent);
+			try {
+				stop(parent);
+			} finally {
+				stop(submachine);
+			}
+		}
+	}
+
+	@Test
+	void ordinaryRestartInitialActionSeesStoppedStateAndPersists() throws Exception {
+		AtomicInteger startCount = new AtomicInteger();
+		AtomicReference<String> restartObservedStateId = new AtomicReference<>();
+		AtomicReference<Throwable> restartPersistError = new AtomicReference<>();
+		AtomicReference<StateMachineContext<String, String>> persistedContext = new AtomicReference<>();
+		DefaultStateMachinePersister<String, String, String> persister = new DefaultStateMachinePersister<>(
+				new StateMachinePersist<String, String, String>() {
+
+					@Override
+					public void write(StateMachineContext<String, String> context, String contextObj) {
+						persistedContext.set(context);
+					}
+
+					@Override
+					public StateMachineContext<String, String> read(String contextObj) {
+						return persistedContext.get();
+					}
+
+				});
+
+		var builder = StateMachineBuilder.<String, String>builder();
+		builder.configureStates().withStates()
+				.initial("s1", context -> {
+					if (startCount.incrementAndGet() == 2) {
+						State<String, String> state = context.getStateMachine().getState();
+						restartObservedStateId.set(state != null ? state.getId() : null);
+						try {
+							persister.persist(context.getStateMachine(), "machine");
+						} catch (Throwable ex) {
+							restartPersistError.set(ex);
+						}
+					}
+				})
+				.state("s2");
+		builder.configureTransitions()
+				.withExternal().source("s1").target("s2").event("e1");
+		StateMachine<String, String> machine = builder.build();
+
+		try {
+			start(machine);
+			assertThat(machine.getState().getId()).isEqualTo("s1");
+
+			stop(machine);
+			assertThat(machine.getState().getId()).isEqualTo("s1");
+
+			start(machine);
+			assertThat(startCount.get()).isEqualTo(2);
+			assertThat(restartObservedStateId.get()).isEqualTo("s1");
+			assertThat(restartPersistError.get()).isNull();
+			assertThat(persistedContext.get()).isNotNull();
+			assertThat(persistedContext.get().getState()).isEqualTo("s1");
+			assertThat(machine.getState().getId()).isEqualTo("s1");
+		} finally {
+			stop(machine);
+		}
+	}
+
+	@Test
+	void getStateReReadsCurrentStateAfterInterleavedResetDuringIsComplete() {
+		State<String, String> s1 = new ObjectState<>("s1", new DefaultPseudoState<>(PseudoStateKind.INITIAL));
+		State<String, String> s2 = new ObjectState<>("s2");
+		AtomicBoolean injectReset = new AtomicBoolean(false);
+		ObjectStateMachine<String, String> machine = new ObjectStateMachine<String, String>(
+				List.of(s1, s2), List.of(), s1) {
+
+			@Override
+			public boolean isComplete() {
+				if (injectReset.compareAndSet(true, false)) {
+					reset(this, contextOf("s2"));
+				}
+				return super.isComplete();
+			}
+
+		};
+		machine.afterPropertiesSet();
+
+		try {
+			start(machine);
+			stop(machine);
+			assertThat(machine.getState().getId()).isEqualTo("s1");
+
+			injectReset.set(true);
+			State<String, String> interleaved = machine.getState();
+
+			assertThat(injectReset.get()).isFalse();
+			assertThat(interleaved).isNotNull();
+			assertThat(interleaved.getId()).isEqualTo("s2");
+			assertThat(machine.getState().getId()).isEqualTo("s2");
+		} finally {
+			stop(machine);
 		}
 	}
 
