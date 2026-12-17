@@ -12,6 +12,7 @@ Version `5.0.0-SNAPSHOT` is a development build. No release has been published b
 * Review event and transition rules that specify `ALL` or `MAJORITY`. These modes previously behaved as `ANY` and may now deny access. `MAJORITY` counts voter decisions, so multiple roles handled by a single voter do not count as separate votes. Custom decision managers still take precedence.
 * For persistence, include the matching Boot data starter alongside the Statemachine JPA, MongoDB or Redis module.
 * Existing JSON persistence code still uses Jackson 2. Test restoration against a copy of your data before upgrading.
+* `AbstractStateMachine.getState()` now returns the active `currentState` whenever it is non-null instead of a stale `lastState` while `isComplete()` is true during startup or stop, and `lastState` is cleared when starting. This prevents repeated triggerless transition actions after reset or restart while keeping `Lifecycle.isRunning()` semantics unchanged (`STARTED` only, not `STARTING`, unlike upstream PR #1151).
 
 == Testing
 

@@ -183,14 +183,19 @@ public abstract class AbstractStateMachine<S, E> extends StateMachineObjectSuppo
 
 	@Override
 	public State<S,E> getState() {
-		// if we're complete assume we're stopped
-		// and state was stashed into lastState
+		// doPreStopReactively() writes lastState before clearing currentState, so
+		// check currentState first to avoid returning a stale lastState during
+		// startup/stop (while isComplete() is true) and still return the stopped
+		// state once currentState is cleared.
+		State<S, E> cs = currentState;
+		if (cs != null) {
+			return cs;
+		}
 		State<S, E> s = lastState;
 		if (s != null && isComplete()) {
 			return s;
-		} else {
-			return currentState;
 		}
+		return null;
 	}
 
 	@Override
@@ -394,6 +399,7 @@ public abstract class AbstractStateMachine<S, E> extends StateMachineObjectSuppo
 	@Override
 	protected Mono<Void> doPreStartReactively() {
 		return Mono.defer(() -> {
+			lastState = null;
 			if (currentState != null) {
 				return Mono.fromRunnable(() -> {
 					super.doStart();
