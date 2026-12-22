@@ -26,8 +26,6 @@ import org.springframework.boot.test.util.TestPropertyValues;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.statemachine.boot.autoconfigure.StateMachineMongoDbRepositoriesAutoConfiguration;
-import org.springframework.statemachine.boot.autoconfigure.StateMachineRedisRepositoriesAutoConfiguration;
-import org.springframework.statemachine.data.mongodb.MongoDbRepositoryState;
 
 public class StateMachineMongoDbRepositoriesAutoConfigurationTests {
 
@@ -43,29 +41,41 @@ public class StateMachineMongoDbRepositoriesAutoConfigurationTests {
 
 	@Test
 	public void testMongoEnabled() throws Exception {
+		load();
+		assertThat(context.containsBean("mongoDbStateRepository")).isTrue();
+	}
+
+	@Test
+	public void testMongoDisabled() throws Exception {
+		load("spring.statemachine.data.mongo.repositories.enabled=false");
+		assertThat(context.containsBean("mongoDbStateRepository")).isFalse();
+	}
+
+	@Test
+	public void testMongoEnabledWhenRedisDisabled() throws Exception {
+		load("spring.statemachine.data.redis.repositories.enabled=false");
+		assertThat(context.containsBean("mongoDbStateRepository")).isTrue();
+	}
+
+	private void load(String... properties) {
 		context = new AnnotationConfigApplicationContext();
+		if (properties.length > 0) {
+			TestPropertyValues.of(properties).applyTo(context);
+		}
 		context.register(TestConfiguration.class);
 		context.register(
 				MongoAutoConfiguration.class,
 				DataMongoAutoConfiguration.class,
 				DataMongoRepositoriesAutoConfiguration.class,
 				StateMachineMongoDbRepositoriesAutoConfiguration.class);
-
 		context.refresh();
-		assertThat(context.containsBean("mongoDbStateRepository")).isTrue();
 	}
 
-	@Test
-	public void testMongoDisabled() throws Exception {
-		context = new AnnotationConfigApplicationContext();
-		TestPropertyValues.of("spring.statemachine.data.redis.repositories.enabled=false").applyTo(context);
-		context.register(StateMachineRedisRepositoriesAutoConfiguration.class);
-		context.refresh();
-		assertThat(context.containsBean("mongoDbStateRepository")).isFalse();
-	}
-
+	// Point AutoConfigurationPackages at this test package rather than MongoDbRepositoryState's
+	// package so DataMongoRepositoriesAutoConfiguration does not independently scan and register
+	// MongoDbStateRepository when StateMachineMongoDbRepositoriesAutoConfiguration is disabled.
 	@Configuration
-	@TestAutoConfigurationPackage(MongoDbRepositoryState.class)
+	@TestAutoConfigurationPackage(TestConfiguration.class)
 	protected static class TestConfiguration {
 	}
 }
