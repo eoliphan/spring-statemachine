@@ -1,0 +1,3 @@
+{
+  "include": ["**/src/test/java/**/*.java", "**/src/testFixtures/java/**/*.java", "**/*.adoc"]
+}
