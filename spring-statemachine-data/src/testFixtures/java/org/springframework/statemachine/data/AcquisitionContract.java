@@ -18,6 +18,7 @@ package org.springframework.statemachine.data;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -28,7 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.context.Lifecycle;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.statemachine.StateMachine;
-import org.springframework.statemachine.StateMachineEventResult;
+import org.springframework.statemachine.StateMachineEventResult.ResultType;
 import org.springframework.statemachine.config.StateMachineBuilder;
 import org.springframework.statemachine.persist.StateMachineRuntimePersister;
 import org.springframework.statemachine.service.DefaultStateMachineService;
@@ -44,8 +45,13 @@ public abstract class AcquisitionContract {
 	protected final String id = UUID.randomUUID().toString();
 	protected final String other = UUID.randomUUID().toString();
 	private final List<String> effects = new CopyOnWriteArrayList<>();
+	private final List<DefaultStateMachineService<String, String>> services = new ArrayList<>();
 	private StateMachineRuntimePersister<String, String, String> store;
-	private DefaultStateMachineService<String, String> service;
+
+	@FunctionalInterface
+	protected interface MachineDefinition {
+		void configure(StateMachineBuilder.Builder<String, String> builder) throws Exception;
+	}
 
 	protected abstract StateMachineRuntimePersister<String, String, String> openStore();
 
@@ -55,32 +61,51 @@ public abstract class AcquisitionContract {
 		effects.add(key + "=" + state);
 	}
 
-	@BeforeEach
-	void configure() throws Exception {
-		store = openStore();
+	protected final DefaultStateMachineService<String, String> serviceFor(MachineDefinition definition)
+			throws Exception {
 		var builder = StateMachineBuilder.<String, String>builder();
 		builder.configureConfiguration().withConfiguration().autoStartup(true)
 				.and().withPersistence().runtimePersister(store);
-		builder.configureStates().withStates().initial("A", context -> effects.add("initial")).state("B");
-		builder.configureTransitions().withExternal().source("A").target("B").event("next");
-		service = new DefaultStateMachineService<>(builder.createFactory(), store);
+		definition.configure(builder);
+		var created = new DefaultStateMachineService<>(builder.createFactory(), store);
+		services.add(created);
+		return created;
+	}
+
+	@BeforeEach
+	void configure() {
+		store = openStore();
 	}
 
 	@AfterEach
 	void cleanup() {
 		try {
-			if (service != null) {
+			for (var service : services) {
 				service.releaseStateMachine(id);
 				service.releaseStateMachine(other);
 			}
 		} finally {
+			services.clear();
 			closeStore();
 		}
 	}
 
+	private DefaultStateMachineService<String, String> flatService() throws Exception {
+		return serviceFor(builder -> {
+			builder.configureStates().withStates().initial("A", context -> effects.add("initial")).state("B");
+			builder.configureTransitions().withExternal().source("A").target("B").event("next");
+		});
+	}
+
+	private List<ResultType> send(StateMachine<String, String> machine, String event) {
+		return machine.sendEvent(Mono.just(MessageBuilder.withPayload(event).build()))
+				.concatMap(result -> result.complete().thenReturn(result.getResultType()))
+				.collectList()
+				.block(Duration.ofSeconds(5));
+	}
+
 	private void advance(StateMachine<String, String> machine) throws Exception {
-		machine.sendEvent(Mono.just(MessageBuilder.withPayload("next").build()))
-				.flatMap(StateMachineEventResult::complete).blockLast(Duration.ofSeconds(5));
+		assertThat(send(machine, "next")).containsExactly(ResultType.ACCEPTED);
 		assertThat(machine.getState().getId()).isEqualTo("B");
 		assertThat(store.read(id).getState()).isEqualTo("B");
 		assertThat(effects).containsExactly("initial", id + "=A", id + "=B");
@@ -88,6 +113,7 @@ public abstract class AcquisitionContract {
 
 	@Test
 	void reacquireRestoresBeforeAutoStart() throws Exception {
+		var service = flatService();
 		var original = service.acquireStateMachine(id);
 		assertThat(effects).containsExactly("initial", id + "=A");
 		advance(original);
@@ -104,6 +130,7 @@ public abstract class AcquisitionContract {
 
 	@Test
 	void deferredStartupKeepsMissingAndExistingRecordsIndependent() throws Exception {
+		var service = flatService();
 		var missing = service.acquireStateMachine(id, false);
 		assertThat(((Lifecycle) missing).isRunning()).isFalse();
 		assertThat(store.read(id)).isNull();
@@ -126,5 +153,64 @@ public abstract class AcquisitionContract {
 		assertThat(store.read(id).getState()).isEqualTo("B");
 		assertThat(store.read(other).getId()).isEqualTo(other);
 		assertThat(store.read(id).getId()).isEqualTo(id);
+	}
+
+	@Test
+	void reacquireRestoresThreeLevelNonInitialLeaf() throws Exception {
+		var nested = serviceFor(builder -> {
+			builder.configureStates()
+					.withStates()
+						.initial("S0", context -> effects.add("S0"))
+					.and().withStates()
+						.parent("S0")
+						.initial("S1", context -> effects.add("S1"))
+						.stateEntry("S2", context -> effects.add("S2"))
+					.and().withStates()
+						.parent("S2")
+						.initial("S21", context -> effects.add("S21"))
+						.stateEntry("S22", context -> effects.add("S22"))
+						.stateEntry("S23", context -> effects.add("S23"));
+			builder.configureTransitions()
+					.withExternal().source("S1").target("S2").event("enter")
+					.and().withExternal().source("S21").target("S22").event("select")
+					.and().withExternal().source("S22").target("S23").event("finish");
+		});
+
+		var original = nested.acquireStateMachine(id);
+		assertThat(original.getState().getIds()).containsExactlyInAnyOrder("S0", "S1");
+		assertThat(send(original, "enter")).contains(ResultType.ACCEPTED);
+		assertThat(original.getState().getIds()).containsExactlyInAnyOrder("S0", "S2", "S21");
+		assertThat(send(original, "finish")).containsOnly(ResultType.DENIED);
+		assertThat(original.getState().getIds()).containsExactlyInAnyOrder("S0", "S2", "S21");
+		assertThat(send(original, "select")).contains(ResultType.ACCEPTED);
+		assertThat(original.getState().getIds()).containsExactlyInAnyOrder("S0", "S2", "S22");
+
+		var saved = store.read(id);
+		assertThat(saved).isNotNull();
+		assertThat(saved.getId()).isEqualTo(id);
+		assertThat(saved.getState()).isEqualTo("S22");
+
+		nested.releaseStateMachine(id);
+		effects.clear();
+
+		var stored = store.read(id);
+		assertThat(stored).isNotNull();
+		assertThat(stored.getId()).isEqualTo(id);
+		assertThat(stored.getState()).isEqualTo("S22");
+
+		var restored = nested.acquireStateMachine(id);
+		assertThat(restored).isNotSameAs(original);
+		assertThat(((Lifecycle) restored).isRunning()).isTrue();
+		assertThat(effects).isEmpty();
+		assertThat(restored.getState().getIds()).containsExactlyInAnyOrder("S0", "S2", "S22");
+
+		assertThat(send(restored, "finish")).contains(ResultType.ACCEPTED);
+		assertThat(restored.getState().getIds()).containsExactlyInAnyOrder("S0", "S2", "S23");
+		assertThat(effects).containsExactly(id + "=S23", "S23");
+
+		var after = store.read(id);
+		assertThat(after).isNotNull();
+		assertThat(after.getId()).isEqualTo(id);
+		assertThat(after.getState()).isEqualTo("S23");
 	}
 }
