@@ -46,46 +46,92 @@ import com.esotericsoftware.kryo.io.Output;
  */
 public class StateMachineContextSerializerTests {
 
+	@SuppressWarnings("unchecked")
 	@Test
 	public void testContextWithChilds() {
 		Kryo kryo = new Kryo();
 		StateMachineContextSerializer<String, String> serializer = new StateMachineContextSerializer<>();
 		kryo.addDefaultSerializer(StateMachineContext.class, serializer);
 
-		StateMachineContext<String, String> child = new DefaultStateMachineContext<String, String>(new ArrayList<>(), "child", "event1",
-				new HashMap<String, Object>(), new DefaultExtendedState());
+		StateMachineContext<String, String> child1 = new DefaultStateMachineContext<>(
+				new ArrayList<>(List.of("ref-1")), new ArrayList<>(), "child1", "event1",
+				new HashMap<>(Map.of("h1", "v1")),
+				new DefaultExtendedState(new HashMap<>(Map.of("k1", "val1"))),
+				new HashMap<>(Map.of("H1", "S11")), "child-id-1");
+		StateMachineContext<String, String> child2 = new DefaultStateMachineContext<>(
+				new ArrayList<>(List.of("ref-2")), new ArrayList<>(), "child2", "event2",
+				new HashMap<>(Map.of("h2", "v2")),
+				new DefaultExtendedState(new HashMap<>(Map.of("k2", "val2"))),
+				new HashMap<>(Map.of("H2", "S22")), "child-id-2");
 		List<StateMachineContext<String, String>> childs = new ArrayList<>();
-		childs.add(child);
-		StateMachineContext<String, String> root = new DefaultStateMachineContext<String, String>(childs, "root", "event2",
-				new HashMap<String, Object>(), new DefaultExtendedState());
+		childs.add(child1);
+		childs.add(child2);
+		StateMachineContext<String, String> root = new DefaultStateMachineContext<>(
+				new ArrayList<>(List.of("root-ref")), childs, "root", "root-event",
+				new HashMap<>(Map.of("rootHeader", "rootValue")),
+				new DefaultExtendedState(new HashMap<>(Map.of("rootKey", "rootVar"))),
+				new HashMap<>(Map.of("S2", "S22")), "root-id");
 
 		ByteArrayOutputStream outStream = new ByteArrayOutputStream();
 		Output output = new Output(outStream);
 		kryo.writeClassAndObject(output, root);
 		output.flush();
 
-		Input input = new Input(new ByteArrayInputStream(outStream.toByteArray()));
-		kryo.readClassAndObject(input);
+		byte[] bytes = outStream.toByteArray();
+		byte[] original = bytes.clone();
+		Input input = new Input(new ByteArrayInputStream(bytes));
+		StateMachineContext<String, String> decoded = (StateMachineContext<String, String>) kryo.readClassAndObject(input);
+
+		assertThat(bytes).containsExactly(original);
+		assertThat(decoded).isEqualTo(root);
+		assertThat(decoded.getId()).isEqualTo("root-id");
+		assertThat(decoded.getState()).isEqualTo("root");
+		assertThat(decoded.getEvent()).isEqualTo("root-event");
+		assertThat(decoded.getEventHeaders()).containsExactlyEntriesOf(Map.of("rootHeader", "rootValue"));
+		assertThat(decoded.getExtendedState().getVariables()).containsExactlyEntriesOf(Map.of("rootKey", "rootVar"));
+		assertThat(decoded.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22"));
+		assertThat(decoded.getChildReferences()).containsExactly("root-ref");
+		assertThat(decoded.getChilds()).hasSize(2);
+		assertThat(decoded.getChilds().get(0)).isNotEqualTo(decoded.getChilds().get(1));
+
+		assertThat(decoded.getChilds().get(0)).satisfies(c -> {
+			assertThat(c.getId()).isEqualTo("child-id-1");
+			assertThat(c.getState()).isEqualTo("child1");
+			assertThat(c.getEvent()).isEqualTo("event1");
+			assertThat(c.getEventHeaders()).containsExactlyEntriesOf(Map.of("h1", "v1"));
+			assertThat(c.getExtendedState().getVariables()).containsExactlyEntriesOf(Map.of("k1", "val1"));
+			assertThat(c.getHistoryStates()).containsExactlyEntriesOf(Map.of("H1", "S11"));
+			assertThat(c.getChildReferences()).containsExactly("ref-1");
+			assertThat(c.getChilds()).isEmpty();
+		});
+		assertThat(decoded.getChilds().get(1)).satisfies(c -> {
+			assertThat(c.getId()).isEqualTo("child-id-2");
+			assertThat(c.getState()).isEqualTo("child2");
+			assertThat(c.getEvent()).isEqualTo("event2");
+			assertThat(c.getEventHeaders()).containsExactlyEntriesOf(Map.of("h2", "v2"));
+			assertThat(c.getExtendedState().getVariables()).containsExactlyEntriesOf(Map.of("k2", "val2"));
+			assertThat(c.getHistoryStates()).containsExactlyEntriesOf(Map.of("H2", "S22"));
+			assertThat(c.getChildReferences()).containsExactly("ref-2");
+			assertThat(c.getChilds()).isEmpty();
+		});
 	}
 
 	@SuppressWarnings("unchecked")
 	@Test
 	public void testContextFromInitialVersionToCurrent() {
-		// test added for PR #722
-		// as a time writing this test, we had two version, initial(V1)
-		// and current(V2). raw bytes from V1 to V2.
+		// test added for PR #722: childless root written by reconstructed V1
+		// (7 fields, no childRefs) decoded by current V2 reader.
+		// See docs/persistence-fixtures-and-replays.md for the two-child V1 replay (#18).
 		Kryo kryoFrom = new Kryo();
 		Kryo kryoTo = new Kryo();
 
 		StateMachineContextSerializerV1<String, String> serializerV1 = new StateMachineContextSerializerV1<>();
 		kryoFrom.addDefaultSerializer(StateMachineContext.class, serializerV1);
 
-		StateMachineContext<String, String> childFrom = new DefaultStateMachineContext<String, String>("child", "event1",
-				new HashMap<String, Object>(), new DefaultExtendedState());
-		List<StateMachineContext<String, String>> childsFrom = new ArrayList<>();
-		childsFrom.add(childFrom);
 		StateMachineContext<String, String> rootFrom = new DefaultStateMachineContext<String, String>("root", "event2",
-				new HashMap<String, Object>(), new DefaultExtendedState());
+				new HashMap<>(Map.of("rootHeader", "rootValue")),
+				new DefaultExtendedState(new HashMap<>(Map.of("rootKey", "rootVar"))),
+				new HashMap<>(Map.of("S2", "S22")), "root-id");
 
 		ByteArrayOutputStream outStreamFrom = new ByteArrayOutputStream();
 		Output outputFrom = new Output(outStreamFrom);
@@ -95,9 +141,76 @@ public class StateMachineContextSerializerTests {
 		StateMachineContextSerializer<String, String> serializerCurrent = new StateMachineContextSerializer<>();
 		kryoTo.addDefaultSerializer(StateMachineContext.class, serializerCurrent);
 
-		Input inputTo = new Input(new ByteArrayInputStream(outStreamFrom.toByteArray()));
+		byte[] bytes = outStreamFrom.toByteArray();
+		byte[] original = bytes.clone();
+		Input inputTo = new Input(new ByteArrayInputStream(bytes));
 		StateMachineContext<String, String> rootTo = (StateMachineContext<String, String>) kryoTo.readClassAndObject(inputTo);
-		assertThat(rootFrom).isEqualTo(rootTo);
+		assertThat(bytes).containsExactly(original);
+		assertThat(rootTo).isEqualTo(rootFrom);
+		assertThat(rootTo.getId()).isEqualTo("root-id");
+		assertThat(rootTo.getState()).isEqualTo("root");
+		assertThat(rootTo.getEvent()).isEqualTo("event2");
+		assertThat(rootTo.getEventHeaders()).containsExactlyEntriesOf(Map.of("rootHeader", "rootValue"));
+		assertThat(rootTo.getExtendedState().getVariables()).containsExactlyEntriesOf(Map.of("rootKey", "rootVar"));
+		assertThat(rootTo.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22"));
+		assertThat(rootTo.getChilds()).isEmpty();
+		assertThat(rootTo.getChildReferences()).isEmpty();
+	}
+
+	@SuppressWarnings("unchecked")
+	@Test
+	public void testReconstructedV1WithTwoChildrenDecodesWithV1Reader() {
+		// Reconstructed V1 writer (not independently sourced release bytes) with two
+		// distinguishable children attached to root, followed by parent history and ID.
+		Kryo kryoV1 = new Kryo();
+		kryoV1.addDefaultSerializer(StateMachineContext.class, new StateMachineContextSerializerV1<>());
+
+		StateMachineContext<String, String> child1 = new DefaultStateMachineContext<>(
+				new ArrayList<>(), "S22", "open-left",
+				new HashMap<>(Map.of("h1", "v1")),
+				new DefaultExtendedState(new HashMap<>(Map.of("k1", "val1"))),
+				new HashMap<>(Map.of("H2", "S22")), "root#L");
+		StateMachineContext<String, String> child2 = new DefaultStateMachineContext<>(
+				new ArrayList<>(), "S31", "open-right",
+				new HashMap<>(Map.of("h2", "v2")),
+				new DefaultExtendedState(new HashMap<>(Map.of("k2", "val2"))),
+				new HashMap<>(Map.of("H3", "S31")), "root#R");
+		List<StateMachineContext<String, String>> childs = new ArrayList<>();
+		childs.add(child1);
+		childs.add(child2);
+		StateMachineContext<String, String> root = new DefaultStateMachineContext<>(
+				childs, "S2", "switch",
+				new HashMap<>(Map.of("rootHeader", "rootValue")),
+				new DefaultExtendedState(new HashMap<>(Map.of("rootKey", "rootVar"))),
+				new HashMap<>(Map.of("S2", "S22")), "root");
+
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		Output output = new Output(out);
+		kryoV1.writeClassAndObject(output, root);
+		output.flush();
+
+		byte[] bytes = out.toByteArray();
+		byte[] original = bytes.clone();
+		StateMachineContext<String, String> decoded = (StateMachineContext<String, String>) kryoV1
+				.readClassAndObject(new Input(new ByteArrayInputStream(bytes)));
+
+		assertThat(bytes).containsExactly(original);
+		assertThat(decoded).isEqualTo(root);
+		assertThat(decoded.getId()).isEqualTo("root");
+		assertThat(decoded.getState()).isEqualTo("S2");
+		assertThat(decoded.getEvent()).isEqualTo("switch");
+		assertThat(decoded.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22"));
+		assertThat(decoded.getChildReferences()).isEmpty();
+		assertThat(decoded.getChilds()).hasSize(2);
+		assertThat(decoded.getChilds().get(0)).isNotEqualTo(decoded.getChilds().get(1));
+		assertThat(decoded.getChilds().get(0).getId()).isEqualTo("root#L");
+		assertThat(decoded.getChilds().get(0).getState()).isEqualTo("S22");
+		assertThat(decoded.getChilds().get(0).getEvent()).isEqualTo("open-left");
+		assertThat(decoded.getChilds().get(0).getHistoryStates()).containsExactlyEntriesOf(Map.of("H2", "S22"));
+		assertThat(decoded.getChilds().get(1).getId()).isEqualTo("root#R");
+		assertThat(decoded.getChilds().get(1).getState()).isEqualTo("S31");
+		assertThat(decoded.getChilds().get(1).getEvent()).isEqualTo("open-right");
+		assertThat(decoded.getChilds().get(1).getHistoryStates()).containsExactlyEntriesOf(Map.of("H3", "S31"));
 	}
 
 	/**

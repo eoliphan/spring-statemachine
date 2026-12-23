@@ -18,8 +18,12 @@ package org.springframework.statemachine.persist;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.statemachine.TestUtils.doSendEventsAndConsumeAllWithComplete;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -39,6 +43,15 @@ import org.springframework.statemachine.support.StateMachineInterceptor;
 import org.springframework.statemachine.transition.Transition;
 import org.springframework.statemachine.transition.TransitionKind;
 
+/**
+ * Characterization tests for history writes and standalone readback (#13).
+ * <p>
+ * Records callback phase, executing machine, key, active configuration,
+ * outgoing position and remembered history separately from independent store
+ * reads. Ordinary characterization stays green without treating data loss or
+ * unset-history exceptions as expected behavior; see
+ * {@code docs/persistence-fixtures-and-replays.md} for the isolated #15 replay.
+ */
 class HistoryWriteTests {
 
 	private final Trace store = new Trace();
@@ -72,26 +85,86 @@ class HistoryWriteTests {
 		var machine = machine(declareHistory);
 		store.root = machine;
 		try {
+			// Initial save: compare live initial configuration with an independent read.
 			machine.startReactively().block();
-			assertThat(store.read("order").getState()).isEqualTo("S1");
+			assertThat(machine.getState().getIds()).containsExactly("S1");
+			var afterStart = store.read("order");
+			assertThat(afterStart).isNotNull();
+			assertThat(afterStart.getId()).isEqualTo("order");
+			assertThat(afterStart.getState()).isEqualTo("S1");
+			assertThat(afterStart.getHistoryStates()).isEmpty();
+			assertThat(store.writes).containsExactly(
+					new WriteRecord("initial", "root", "order", List.of("S1"), "S1", Map.of()));
+
+			// Noninitial change: open S2/S22 so H2 remembers S22.
+			int writesBeforeOpen = store.writes.size();
 			doSendEventsAndConsumeAllWithComplete(machine, "open");
 			assertThat(machine.getState().getIds()).containsExactlyInAnyOrder("S2", "S22");
-			var child = ((AbstractState<String, String>) machine.getState()).getSubmachine();
-			assertThat(remembered(child)).isEqualTo("S22");
+			var s2Child = submachine(machine, "S2");
+			assertThat(remembered(s2Child)).isEqualTo("S22");
+			var openWrites = store.writes.subList(writesBeforeOpen, store.writes.size());
+			assertThat(openWrites).anySatisfy(write -> {
+				assertThat(write.phase()).isEqualTo("pre");
+				assertThat(write.machine()).isEqualTo("root");
+				assertThat(write.key()).isEqualTo("order");
+				assertThat(write.activeConfiguration()).containsExactly("S1");
+				assertThat(write.outgoingPosition()).isEqualTo("S22");
+				assertThat(write.rememberedValues()).isEmpty();
+			});
+			var afterOpen = store.read("order");
+			assertThat(afterOpen).isNotNull();
+			assertThat(afterOpen.getId()).isEqualTo("order");
+			assertThat(afterOpen.getState()).isEqualTo("S22");
+
+			// Sibling switch: S2 -> S3 with child initialization to S31.
+			int writesBeforeSwitch = store.writes.size();
+			int callsBeforeSwitch = store.calls.size();
 			doSendEventsAndConsumeAllWithComplete(machine, "switch");
 			assertThat(machine.getState().getIds()).containsExactlyInAnyOrder("S3", "S31");
-			assertThat(remembered(child)).isEqualTo("S22");
-			assertThat(store.calls).containsSubsequence("initial root [S1]", "write order S1 {}",
-					"pre root [S1] -> S22", "write order S22 {}", "pre root [S2, S22] -> S3",
-					"write order S3 {S2=S22}", "initial child [S31]");
+			assertThat(remembered(s2Child)).isEqualTo("S22");
+
+			var switchWrites = List.copyOf(store.writes.subList(writesBeforeSwitch, store.writes.size()));
+			var switchCalls = List.copyOf(store.calls.subList(callsBeforeSwitch, store.calls.size()));
+
+			// 1. Root write containing S2 -> S22.
+			assertThat(switchWrites).isNotEmpty();
+			var rootSwitchWrite = switchWrites.get(0);
+			assertThat(rootSwitchWrite.phase()).isEqualTo("pre");
+			assertThat(rootSwitchWrite.machine()).isEqualTo("root");
+			assertThat(rootSwitchWrite.key()).isEqualTo("order");
+			assertThat(rootSwitchWrite.activeConfiguration()).containsExactlyInAnyOrder("S2", "S22");
+			assertThat(rootSwitchWrite.outgoingPosition()).isEqualTo("S3");
+			assertThat(rootSwitchWrite.rememberedValues()).containsEntry("S2", "S22");
+
+			// 2. Subsequent child initialization and any child writes.
+			assertThat(switchCalls).contains("initial child [S31]");
+			var subsequentChildWrites = switchWrites.subList(1, switchWrites.size());
+			assertThat(subsequentChildWrites).allSatisfy(write -> {
+				assertThat(write.machine()).isEqualTo("child");
+				assertThat(write.key()).isEqualTo("order");
+			});
+
+			// 3. Final independent fresh read (isolated #15 replay checks S31 and S2 -> S22).
 			var latest = store.read("order");
+			assertThat(latest).isNotNull();
 			assertThat(latest.getId()).isEqualTo("order");
-			// The final child write may lose S2's history (#15). Record it without blessing the loss.
-			reporter.publishEntry("trace", store.calls.toString());
-			reporter.publishEntry("fresh read", latest.getState() + " " + latest.getHistoryStates());
+
+			reporter.publishEntry("rootSwitchWrite", rootSwitchWrite.toString());
+			reporter.publishEntry("subsequentChildWrites", subsequentChildWrites.toString());
+			reporter.publishEntry("switchCallbacks", switchCalls.toString());
+			reporter.publishEntry("finalFreshRead",
+					latest.getId() + " " + latest.getState() + " " + latest.getHistoryStates());
+			reporter.publishEntry("liveConfiguration",
+					machine.getState().getIds() + " S2->" + remembered(s2Child));
+			reporter.publishEntry("fullTrace", store.calls.toString());
 		} finally {
 			machine.stopReactively().block();
 		}
+	}
+
+	private static StateMachine<String, String> submachine(StateMachine<String, String> machine, String stateId) {
+		return ((AbstractState<String, String>) machine.getStates().stream()
+				.filter(s -> stateId.equals(s.getId())).findFirst().orElseThrow()).getSubmachine();
 	}
 
 	private static String remembered(StateMachine<String, String> machine) {
@@ -107,33 +180,60 @@ class HistoryWriteTests {
 			var history = Map.of("S2", "S22");
 			var snapshot = new DefaultStateMachineContext<String, String>("S1", null, null, null, history, "order");
 			machine.getStateMachineAccessor().withRegion().resetStateMachineReactively(snapshot).block();
+			assertThat(machine.getState().getId()).isEqualTo("S1");
+			assertThat(remembered(submachine(machine, "S2"))).isEqualTo("S22");
+
 			new DefaultStateMachinePersister<>(store).persist(machine, "order");
-			assertThat(store.read("order").getHistoryStates()).containsExactlyEntriesOf(history);
+			var saved = store.read("order");
+			assertThat(saved).isNotNull();
+			assertThat(saved.getId()).isEqualTo("order");
+			assertThat(saved.getState()).isEqualTo("S1");
+			assertThat(saved.getHistoryStates()).containsExactlyEntriesOf(history);
 		} finally {
 			machine.stopReactively().block();
 		}
 	}
 
 	@Test
-	void resetAcceptsImmutableEmptyAndKeyedHistory() throws Exception {
+	void resetAcceptsImmutableEmptyHistory() throws Exception {
 		var machine = machine(true);
 		try {
-			var child = ((AbstractState<String, String>) machine.getStates().stream()
-					.filter(s -> "S2".equals(s.getId())).findFirst().orElseThrow()).getSubmachine();
-			for (var history : List.of(Map.<String, String>of(), Map.of("S2", "S22"))) {
-				var snapshot = new DefaultStateMachineContext<String, String>("S1", null, null, null, history, "order");
-				machine.getStateMachineAccessor().withRegion().resetStateMachineReactively(snapshot).block();
-				assertThat(machine.getState().getId()).isEqualTo("S1");
-				assertThat(remembered(child)).isEqualTo(history.get("S2"));
-			}
+			var snapshot = new DefaultStateMachineContext<String, String>("S1", null, null, null,
+					Map.of(), "order");
+			machine.getStateMachineAccessor().withRegion().resetStateMachineReactively(snapshot).block();
+			assertThat(machine.getState().getId()).isEqualTo("S1");
+			assertThat(remembered(submachine(machine, "S2"))).isNull();
 		} finally {
 			machine.stopReactively().block();
 		}
 	}
 
+	@Test
+	void resetAcceptsImmutableKeyedHistory() throws Exception {
+		var machine = machine(true);
+		try {
+			var snapshot = new DefaultStateMachineContext<String, String>("S1", null, null, null,
+					Map.of("S2", "S22"), "order");
+			machine.getStateMachineAccessor().withRegion().resetStateMachineReactively(snapshot).block();
+			assertThat(machine.getState().getId()).isEqualTo("S1");
+			assertThat(remembered(submachine(machine, "S2"))).isEqualTo("S22");
+		} finally {
+			machine.stopReactively().block();
+		}
+	}
+
+	private record CallbackContext(String phase, String machine, List<String> activeConfiguration) {
+	}
+
+	private record WriteRecord(String phase, String machine, String key, List<String> activeConfiguration,
+			String outgoingPosition, Map<String, String> rememberedValues) {
+	}
+
 	private static class Trace extends AbstractPersistingStateMachineInterceptor<String, String, String>
 			implements StateMachineRuntimePersister<String, String, String> {
 		StateMachine<String, String> root;
+		final Deque<CallbackContext> activeCallbacks = new ArrayDeque<>();
+		final List<WriteRecord> writes = new ArrayList<>();
 		final List<String> calls = new ArrayList<>();
 		final Map<String, StateMachineContext<String, String>> records = new HashMap<>();
 
@@ -146,35 +246,70 @@ class HistoryWriteTests {
 		public void preStateChange(State<String, String> state, Message<String> message,
 				Transition<String, String> transition, StateMachine<String, String> machine,
 				StateMachine<String, String> root) {
-			calls.add("pre " + (machine == this.root ? "root" : "child") + " "
-					+ machine.getState().getIds() + " -> " + state.getId());
-			super.preStateChange(state, message, transition, machine, root);
+			var actor = actorOf(machine);
+			var active = activeIds(machine);
+			calls.add("pre " + actor + " " + active + " -> " + state.getId());
+			activeCallbacks.push(new CallbackContext("pre", actor, active));
+			try {
+				super.preStateChange(state, message, transition, machine, root);
+			} finally {
+				activeCallbacks.pop();
+			}
 		}
 
 		@Override
 		public void postStateChange(State<String, String> state, Message<String> message,
 				Transition<String, String> transition, StateMachine<String, String> machine,
 				StateMachine<String, String> root) {
-			if (transition != null && transition.getKind() == TransitionKind.INITIAL) {
-				calls.add("initial " + (machine == this.root ? "root" : "child") + " " + machine.getState().getIds());
+			var actor = actorOf(machine);
+			var active = activeIds(machine);
+			boolean initial = transition != null && transition.getKind() == TransitionKind.INITIAL;
+			if (initial) {
+				calls.add("initial " + actor + " " + active);
 			}
+			activeCallbacks.push(new CallbackContext(initial ? "initial" : "post", actor, active));
 			try {
 				super.postStateChange(state, message, transition, machine, root);
 			} catch (RuntimeException failure) {
-				calls.add("post failure " + failure.getCause());
+				calls.add("post failure " + actor + " " + active + " " + failure.getCause());
 				throw failure;
+			} finally {
+				activeCallbacks.pop();
 			}
 		}
 
 		@Override
 		public void write(StateMachineContext<String, String> context, String key) {
+			var callback = activeCallbacks.peek();
+			var phase = callback != null ? callback.phase() : "standalone";
+			var actor = callback != null ? callback.machine() : "persister";
+			var active = callback != null ? callback.activeConfiguration() : List.<String>of();
+			var history = copyHistory(context.getHistoryStates());
+			writes.add(new WriteRecord(phase, actor, key, active, context.getState(), history));
 			records.put(key, context);
-			calls.add("write " + key + " " + context.getState() + " " + context.getHistoryStates());
+			calls.add("write " + phase + " " + actor + " " + key + " " + active + " -> "
+					+ context.getState() + " " + history);
 		}
 
 		@Override
 		public StateMachineContext<String, String> read(String key) {
 			return records.get(key);
+		}
+
+		private String actorOf(StateMachine<String, String> machine) {
+			return machine == this.root ? "root" : "child";
+		}
+
+		private static List<String> activeIds(StateMachine<String, String> machine) {
+			var state = machine.getState();
+			return state == null ? List.of() : List.copyOf(state.getIds());
+		}
+
+		private static Map<String, String> copyHistory(Map<String, String> history) {
+			if (history == null || history.isEmpty()) {
+				return Map.of();
+			}
+			return Collections.unmodifiableMap(new LinkedHashMap<>(history));
 		}
 	}
 }
