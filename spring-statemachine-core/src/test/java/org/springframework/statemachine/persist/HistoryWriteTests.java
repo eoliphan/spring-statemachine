@@ -94,7 +94,8 @@ class HistoryWriteTests {
 			assertThat(afterStart.getState()).isEqualTo("S1");
 			assertThat(afterStart.getHistoryStates()).isEmpty();
 			assertThat(store.writes).containsExactly(
-					new WriteRecord("initial", "root", "order", List.of("S1"), "S1", Map.of()));
+					new WriteRecord("initial", "root", "order", List.of("S1"), "S1", Map.of(),
+							new ReadSnapshot("order", "S1", Map.of())));
 
 			// Noninitial change: open S2/S22 so H2 remembers S22.
 			int writesBeforeOpen = store.writes.size();
@@ -126,6 +127,23 @@ class HistoryWriteTests {
 			var switchWrites = List.copyOf(store.writes.subList(writesBeforeSwitch, store.writes.size()));
 			var switchCalls = List.copyOf(store.calls.subList(callsBeforeSwitch, store.calls.size()));
 
+			// Verify every successful write matched its immediate readback before any later write.
+			assertImmediateReadbacksMatch(store.writes);
+
+			// Enforce combined callback and write order without requiring a child write.
+			assertThat(store.calls).containsSubsequence(
+					"initial root [S1]",
+					"write initial root order [S1] -> S1 {}",
+					"pre root [S1] -> S22",
+					"write pre root order [S1] -> S22 {}",
+					"pre root [S2, S22] -> S3",
+					"write pre root order [S2, S22] -> S3 {S2=S22}",
+					"initial child [S31]");
+			assertThat(switchCalls).containsSubsequence(
+					"pre root [S2, S22] -> S3",
+					"write pre root order [S2, S22] -> S3 {S2=S22}",
+					"initial child [S31]");
+
 			// 1. Root write containing S2 -> S22.
 			assertThat(switchWrites).isNotEmpty();
 			var rootSwitchWrite = switchWrites.get(0);
@@ -137,17 +155,23 @@ class HistoryWriteTests {
 			assertThat(rootSwitchWrite.rememberedValues()).containsEntry("S2", "S22");
 
 			// 2. Subsequent child initialization and any child writes.
-			assertThat(switchCalls).contains("initial child [S31]");
 			var subsequentChildWrites = switchWrites.subList(1, switchWrites.size());
 			assertThat(subsequentChildWrites).allSatisfy(write -> {
 				assertThat(write.machine()).isEqualTo("child");
 				assertThat(write.key()).isEqualTo("order");
 			});
 
-			// 3. Final independent fresh read (isolated #15 replay checks S31 and S2 -> S22).
+			// 3. Final independent fresh read must match the last successful write for key "order"
+			// (isolated #15 replay additionally checks S31 and S2 -> S22).
+			var lastOrderWrite = store.writes.stream()
+					.filter(write -> "order".equals(write.key()))
+					.reduce((first, second) -> second)
+					.orElseThrow();
 			var latest = store.read("order");
 			assertThat(latest).isNotNull();
 			assertThat(latest.getId()).isEqualTo("order");
+			assertThat(latest.getState()).isEqualTo(lastOrderWrite.outgoingPosition());
+			assertThat(latest.getHistoryStates()).isEqualTo(lastOrderWrite.rememberedValues());
 
 			reporter.publishEntry("rootSwitchWrite", rootSwitchWrite.toString());
 			reporter.publishEntry("subsequentChildWrites", subsequentChildWrites.toString());
@@ -160,6 +184,16 @@ class HistoryWriteTests {
 		} finally {
 			machine.stopReactively().block();
 		}
+	}
+
+	private static void assertImmediateReadbacksMatch(List<WriteRecord> writes) {
+		assertThat(writes).isNotEmpty();
+		assertThat(writes).allSatisfy(write -> {
+			assertThat(write.immediateRead()).isNotNull();
+			assertThat(write.immediateRead().id()).isEqualTo(write.key());
+			assertThat(write.immediateRead().state()).isEqualTo(write.outgoingPosition());
+			assertThat(write.immediateRead().historyStates()).isEqualTo(write.rememberedValues());
+		});
 	}
 
 	private static StateMachine<String, String> submachine(StateMachine<String, String> machine, String stateId) {
@@ -184,6 +218,7 @@ class HistoryWriteTests {
 			assertThat(remembered(submachine(machine, "S2"))).isEqualTo("S22");
 
 			new DefaultStateMachinePersister<>(store).persist(machine, "order");
+			assertImmediateReadbacksMatch(store.writes);
 			var saved = store.read("order");
 			assertThat(saved).isNotNull();
 			assertThat(saved.getId()).isEqualTo("order");
@@ -225,8 +260,11 @@ class HistoryWriteTests {
 	private record CallbackContext(String phase, String machine, List<String> activeConfiguration) {
 	}
 
+	private record ReadSnapshot(String id, String state, Map<String, String> historyStates) {
+	}
+
 	private record WriteRecord(String phase, String machine, String key, List<String> activeConfiguration,
-			String outgoingPosition, Map<String, String> rememberedValues) {
+			String outgoingPosition, Map<String, String> rememberedValues, ReadSnapshot immediateRead) {
 	}
 
 	private static class Trace extends AbstractPersistingStateMachineInterceptor<String, String, String>
@@ -284,11 +322,15 @@ class HistoryWriteTests {
 			var phase = callback != null ? callback.phase() : "standalone";
 			var actor = callback != null ? callback.machine() : "persister";
 			var active = callback != null ? callback.activeConfiguration() : List.<String>of();
+			var outgoingPosition = context.getState();
 			var history = copyHistory(context.getHistoryStates());
-			writes.add(new WriteRecord(phase, actor, key, active, context.getState(), history));
 			records.put(key, context);
+			var stored = read(key);
+			var readBack = stored == null ? null
+					: new ReadSnapshot(stored.getId(), stored.getState(), copyHistory(stored.getHistoryStates()));
+			writes.add(new WriteRecord(phase, actor, key, active, outgoingPosition, history, readBack));
 			calls.add("write " + phase + " " + actor + " " + key + " " + active + " -> "
-					+ context.getState() + " " + history);
+					+ outgoingPosition + " " + history);
 		}
 
 		@Override

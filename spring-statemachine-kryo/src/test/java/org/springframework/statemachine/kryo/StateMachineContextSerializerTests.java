@@ -159,7 +159,7 @@ public class StateMachineContextSerializerTests {
 
 	@SuppressWarnings("unchecked")
 	@Test
-	public void testReconstructedV1WithTwoChildrenDecodesWithV1Reader() {
+	public void reconstructedV1WithTwoChildrenDecodesWithV1Reader() {
 		// Reconstructed V1 writer (not independently sourced release bytes) with two
 		// distinguishable children attached to root, followed by parent history and ID.
 		Kryo kryoV1 = new Kryo();

@@ -14,43 +14,50 @@ Per [ADR 0002](adr/0002-recoverable-snapshot-migration.md), tests preserve sourc
 
 ## Pinned Kryo fixtures
 
-All pinned Base64 strings live in `LegacyContextFixtureTests` (`spring-statemachine-kryo/src/test/java/org/springframework/statemachine/kryo/LegacyContextFixtureTests.java`). Production Kryo sources under `spring-statemachine-kryo/src/main` have no changes between `f3e75af2` and `a7788fb8`.
+All pinned Base64 strings live in `LegacyContextFixtureTests` (`spring-statemachine-kryo/src/test/java/org/springframework/statemachine/kryo/LegacyContextFixtureTests.java`).
 
-| Fixture constant | Classification | Source revision | Registrations | Compatibility claim supported |
-| --- | --- | --- | --- | --- |
-| `CURRENT_WRITER_INLINE_CHILD_F3E75AF2` | Current-writer output | `f3e75af2` (verified byte-identical at `a7788fb8`) | Production defaults (`KryoStateMachineSerialisationDefaults`) | Current reader decodes original single inline child followed by parent history and ID. |
-| `CURRENT_WRITER_REFERENCED_CHILDREN_F3E75AF2` | Current-writer output | `f3e75af2` (verified byte-identical at `a7788fb8`) | Production defaults (`KryoStateMachineSerialisationDefaults`) | Current reader decodes original referenced child IDs with empty inline children and empty history. |
-| `CURRENT_WRITER_TWO_INLINE_CHILDREN_A7788FB8` | Current-writer output | `a7788fb8` (same writer and defaults as `f3e75af2`) | Production defaults (`KryoStateMachineSerialisationDefaults`) | Current reader decodes two distinct inline children (IDs, states, events, history) followed by parent fields without duplicating children or crossing field boundaries. |
-| `RECONSTRUCTED_V1_TWO_INLINE_CHILDREN` | Reconstructed V1 output | `a7788fb8` (synthetic 7-field V1 writer) | Production defaults with `StateMachineContext` and `DefaultStateMachineContext` assigned `ReconstructedV1Serializer` | Valid 7-field V1 encoding of two distinct children followed by parent history and ID under the V1 reader; serves as the isolated #18 replay input for the current reader. Does not prove behavior on independently obtained release bytes. |
+Keep production revision and test harness revision distinct:
+
+- **Production Kryo revision**: `f3e75af2` and `a7788fb8` are byte-identical under `spring-statemachine-kryo/src/main` (`git diff f3e75af2..a7788fb8 -- spring-statemachine-kryo/src/main` is empty, and `t3/implement-issue-13` makes zero changes under `src/main`).
+- **Test harness revision**: the two single-child/referenced fixtures originated in `f69a0bb7` (pinned from `f3e75af2`). The two-child helpers (`twoChildContext()` and `encodeReconstructedV1WithProductionRegistrations(...)`) do not exist at `a7788fb8`; they were introduced in `t3/implement-issue-13` (first committed at `9cd50907` and maintained at `HEAD` of `t3/implement-issue-13`).
+
+| Fixture constant | Classification | Production revision | Test harness revision | Registrations | Compatibility claim supported |
+| --- | --- | --- | --- | --- | --- |
+| `CURRENT_WRITER_INLINE_CHILD_F3E75AF2` | Current-writer output | `f3e75af2` (unchanged at `a7788fb8`) | `f69a0bb7` (retained at `HEAD`) | Production defaults (`KryoStateMachineSerialisationDefaults`) | Current reader decodes original single inline child followed by parent history and ID. |
+| `CURRENT_WRITER_REFERENCED_CHILDREN_F3E75AF2` | Current-writer output | `f3e75af2` (unchanged at `a7788fb8`) | `f69a0bb7` (retained at `HEAD`) | Production defaults (`KryoStateMachineSerialisationDefaults`) | Current reader decodes original referenced child IDs with empty inline children and empty history. |
+| `CURRENT_WRITER_TWO_INLINE_CHILDREN_A7788FB8` | Current-writer output | `a7788fb8` (identical `src/main` to `f3e75af2`) | `t3/implement-issue-13` (`9cd50907` / `HEAD`) | Production defaults (`KryoStateMachineSerialisationDefaults`) | Current reader decodes two distinct inline children (IDs, states, events, history and absent headers/variables) followed by parent fields without duplicating children or crossing field boundaries. |
+| `RECONSTRUCTED_V1_TWO_INLINE_CHILDREN` | Reconstructed V1 output | `a7788fb8` (identical `src/main` to `f3e75af2`) | `t3/implement-issue-13` (`9cd50907` / `HEAD`) | Production defaults with `StateMachineContext` and `DefaultStateMachineContext` assigned `ReconstructedV1Serializer` | Valid 7-field V1 encoding of two distinct children followed by parent history and ID under the V1 reader; serves as the isolated #18 replay input for the current reader. Does not prove behavior on independently obtained release bytes. |
 
 ### Fixture inputs and regeneration
 
+To regenerate any fixture against an isolated `f3e75af2` or `a7788fb8` production baseline checkout, overlay `LegacyContextFixtureTests.java` from `t3/implement-issue-13` (`HEAD` or `9cd50907`) onto that checkout (`git checkout <harness-ref> -- spring-statemachine-kryo/src/test/java/org/springframework/statemachine/kryo/LegacyContextFixtureTests.java`) and run `:spring-statemachine-kryo:test --tests '*LegacyContextFixtureTests' --rerun-tasks --info`. On `t3/implement-issue-13` itself, `spring-statemachine-kryo/src/main` is unchanged from `f3e75af2` and `a7788fb8`, so running the test directly exercises the same production writer and registrations.
+
 1. `CURRENT_WRITER_INLINE_CHILD_F3E75AF2`
    - Base64: `AQADAVOyAAAUAQENAQADAVMysgAAFAEAEAEAAwFyb290I8wUAQAQAQEDAwMGAwFyb2/0FAEA`
-   - Input: child (`id="root#L"`, `state="S22"`, `event=null`, `childs=[]`, `childRefs=[]`, `history={}`) inside root (`id="root"`, `state="S2"`, `event=null`, `childs=[child]`, `childRefs=[]`, `history={"S2":"S22"}`), with `ArrayList` and `HashMap` concrete collections.
-   - Regenerate: encode `saved` with `new KryoStateMachineSerialisationService<String, String>().serialiseStateMachineContext(saved)` at `f3e75af2` (or `a7788fb8`) and Base64-encode the byte array. Retain the original pinned bytes when changing writers.
+   - Input: child (`id="root#L"`, `state="S22"`, `event=null`, `eventHeaders=null`, `extendedState=null`, `childs=[]`, `childRefs=[]`, `history={}`) inside root (`id="root"`, `state="S2"`, `event=null`, `eventHeaders=null`, `extendedState=null`, `childs=[child]`, `childRefs=[]`, `history={"S2":"S22"}`), with `ArrayList` and `HashMap` concrete collections.
+   - Entry point and regeneration: call `new KryoStateMachineSerialisationService<String, String>().serialiseStateMachineContext(saved)` inside `LegacyContextFixtureTests.inlineChildFollowedByParentFields` and Base64-encode the resulting byte array. Retain the original pinned bytes when changing writers.
 
 2. `CURRENT_WRITER_REFERENCED_CHILDREN_F3E75AF2`
    - Base64: `AQADAVOyAAAUAQAQAQADAXJvb/QUAQIDAXJvb3QjzAMBcm9vdCPS`
-   - Input: root (`id="root"`, `state="S2"`, `event=null`, `childs=[]`, `childRefs=["root#L", "root#R"]`, `history={}`), with `ArrayList` and `HashMap`.
-   - Regenerate: encode `saved` with `new KryoStateMachineSerialisationService<String, String>().serialiseStateMachineContext(saved)` at `f3e75af2` (or `a7788fb8`) and Base64-encode the byte array.
+   - Input: root (`id="root"`, `state="S2"`, `event=null`, `eventHeaders=null`, `extendedState=null`, `childs=[]`, `childRefs=["root#L", "root#R"]`, `history={}`), with `ArrayList` and `HashMap`.
+   - Entry point and regeneration: call `new KryoStateMachineSerialisationService<String, String>().serialiseStateMachineContext(saved)` inside `LegacyContextFixtureTests.referencedChildren` and Base64-encode the resulting byte array.
 
 3. `CURRENT_WRITER_TWO_INLINE_CHILDREN_A7788FB8`
    - Base64: `AQMBc3dpdGPoAwFTsgAAFAECDQEDAW9wZW4tbGVm9AMBUzKyAAAUAQAQAQEDAUiyAwgDAXJvb3QjzBQBAA0BAwFvcGVuLXJpZ2j0AwFTM7EAABQBABABAQMBSLMDEAMBcm9vdCPSFAEAEAEBAwQDCAMBcm9v9BQBAA==`
-   - Input: `left` (`id="root#L"`, `state="S22"`, `event="open-left"`, `childs=[]`, `childRefs=[]`, `history={"H2":"S22"}`) and `right` (`id="root#R"`, `state="S31"`, `event="open-right"`, `childs=[]`, `childRefs=[]`, `history={"H3":"S31"}`) inside `root` (`id="root"`, `state="S2"`, `event="switch"`, `childs=[left, right]`, `childRefs=[]`, `history={"S2":"S22"}`).
-   - Regenerate: encode `twoChildContext()` with `new KryoStateMachineSerialisationService<String, String>().serialiseStateMachineContext(saved)` at `a7788fb8` and Base64-encode the byte array.
+   - Input: `left` (`id="root#L"`, `state="S22"`, `event="open-left"`, `eventHeaders=null`, `extendedState=null`, `childs=[]`, `childRefs=[]`, `history={"H2":"S22"}`) and `right` (`id="root#R"`, `state="S31"`, `event="open-right"`, `eventHeaders=null`, `extendedState=null`, `childs=[]`, `childRefs=[]`, `history={"H3":"S31"}`) inside `root` (`id="root"`, `state="S2"`, `event="switch"`, `eventHeaders=null`, `extendedState=null`, `childs=[left, right]`, `childRefs=[]`, `history={"S2":"S22"}`).
+   - Entry point and regeneration: using `LegacyContextFixtureTests` from `t3/implement-issue-13` (on `t3/implement-issue-13` directly, or overlaid onto an isolated `a7788fb8` / `f3e75af2` checkout), encode `twoChildContext()` via `codec.serialiseStateMachineContext(twoChildContext())` (which delegates to `KryoStateMachineSerialisationService` with `KryoStateMachineSerialisationDefaults.registerDefaults(Kryo)`) and Base64-encode the byte array.
 
 4. `RECONSTRUCTED_V1_TWO_INLINE_CHILDREN`
    - Base64: `AQMBc3dpdGPoAwFTsgAAFAECDQEDAW9wZW4tbGVm9AMBUzKyAAAUAQAQAQEDAUiyAwgDAXJvb3QjzA0BAwFvcGVuLXJpZ2j0AwFTM7EAABQBABABAQMBSLMDDwMBcm9vdCPSEAEBAwQDCAMBcm9v9A==`
    - Input: identical logical context to `twoChildContext()` above (`left`, `right`, `root`).
    - Registrations: `KryoStateMachineSerialisationDefaults.registerDefaults(kryo)` with `StateMachineContext.class` and `DefaultStateMachineContext.class` reassigned to `ReconstructedV1Serializer` (7 fields: `event`, `state`, `eventHeaders`, `variables`, `childs`, `historyStates`, `id`; no `childRefs`).
-   - Regenerate: encode `twoChildContext()` via `encodeReconstructedV1WithProductionRegistrations(saved)` in `LegacyContextFixtureTests` at `a7788fb8` and Base64-encode the byte array.
+   - Entry point and regeneration: using `LegacyContextFixtureTests` from `t3/implement-issue-13` (on `t3/implement-issue-13` directly, or overlaid onto an isolated `a7788fb8` / `f3e75af2` checkout), encode `twoChildContext()` via `LegacyContextFixtureTests.encodeReconstructedV1WithProductionRegistrations(twoChildContext())` and Base64-encode the byte array.
 
-`StateMachineContextSerializerTests` also contains an unregistered default-Kryo test (`testReconstructedV1WithTwoChildrenDecodesWithV1Reader`) using `kryo.writeClassAndObject` with `StateMachineContextSerializerV1`.
+`StateMachineContextSerializerTests.reconstructedV1WithTwoChildrenDecodesWithV1Reader` also exercises the unregistered default-Kryo `writeClassAndObject` path using `StateMachineContextSerializerV1`.
 
 ## Isolated failing replay for #15 (sibling history writes)
 
-- **Tested revision**: `a7788fb8`
+- **Tested production revision**: `a7788fb8`
 - **Target test**: `HistoryWriteTests.traceSibling` (`spring-statemachine-core/src/test/java/org/springframework/statemachine/persist/HistoryWriteTests.java`)
 - **Command**:
 
@@ -73,7 +80,7 @@ assertThat(latest.getHistoryStates()).containsEntry("S2", "S22");
 
 ## Isolated failing replay for #18 (reconstructed V1 two-child decode)
 
-- **Tested revision**: `a7788fb8`
+- **Tested production revision**: `a7788fb8` (harness from `t3/implement-issue-13`)
 - **Target tests**: `LegacyContextFixtureTests` and `StateMachineContextSerializerTests`
 - **Command**:
 
@@ -81,13 +88,43 @@ assertThat(latest.getHistoryStates()).containsEntry("S2", "S22");
 ./gradlew --no-parallel :spring-statemachine-kryo:test --tests '*LegacyContextFixtureTests' --tests '*StateMachineContextSerializerTests' --rerun-tasks
 ```
 
-- **Replay steps**:
-  1. Decode `byte[] bytes = Base64.getDecoder().decode(RECONSTRUCTED_V1_TWO_INLINE_CHILDREN);` with the current production reader: `var decoded = codec.deserialiseStateMachineContext(bytes);`.
-  2. Assert all expected fields with `assertTwoChildContext(decoded)` (parent `id="root"`, `state="S2"`, `event="switch"`, `historyStates={"S2":"S22"}`, `childReferences=[]`; child 0 `id="root#L"`, `state="S22"`, `event="open-left"`, `historyStates={"H2":"S22"}`; child 1 `id="root#R"`, `state="S31"`, `event="open-right"`, `historyStates={"H3":"S31"}`; distinct children with empty grandchildren and references) and verify `bytes` is unchanged for retries (ADR 0002).
+- **Replay steps (production registrations)**: wrap decoding in `try / finally` so source `byte[]` preservation (ADR 0002) is checked even when decoding throws, while letting the original failure escape:
+
+```java
+byte[] bytes = Base64.getDecoder().decode(RECONSTRUCTED_V1_TWO_INLINE_CHILDREN);
+byte[] original = bytes.clone();
+StateMachineContext<String, String> decoded;
+try {
+	decoded = codec.deserialiseStateMachineContext(bytes);
+} finally {
+	assertThat(bytes).containsExactly(original);
+}
+assertTwoChildContext(decoded);
+```
+
+- **Replay steps (default Kryo in `StateMachineContextSerializerTests`)**: using the `bytes` produced in `reconstructedV1WithTwoChildrenDecodesWithV1Reader`, run the matching `try / finally` check against the current `StateMachineContextSerializer`:
+
+```java
+Kryo kryoCurrent = new Kryo();
+kryoCurrent.addDefaultSerializer(StateMachineContext.class, new StateMachineContextSerializer<>());
+byte[] original = bytes.clone();
+StateMachineContext<String, String> decoded;
+try {
+	decoded = (StateMachineContext<String, String>) kryoCurrent
+			.readClassAndObject(new Input(new ByteArrayInputStream(bytes)));
+} finally {
+	assertThat(bytes).containsExactly(original);
+}
+assertThat(decoded).isEqualTo(root);
+```
+
+- **Expected successful assertions (for #18 once fixed)**:
+  - `root`: `id="root"`, `state="S2"`, `event="switch"`, `eventHeaders=null`, `extendedState.getVariables()=null`, `historyStates={"S2":"S22"}`, `childReferences=[]`, `childs` size 2 with distinct elements.
+  - `child 0`: `id="root#L"`, `state="S22"`, `event="open-left"`, `eventHeaders=null`, `extendedState.getVariables()=null`, `historyStates={"H2":"S22"}`, `childReferences=[]`, `childs=[]`.
+  - `child 1`: `id="root#R"`, `state="S31"`, `event="open-right"`, `eventHeaders=null`, `extendedState.getVariables()=null`, `historyStates={"H3":"S31"}`, `childReferences=[]`, `childs=[]`.
+  - Source `byte[]` unchanged for retries (verified in `finally` even on failure).
 - **Observed baseline results at `a7788fb8`**:
-  - Decoding `RECONSTRUCTED_V1_TWO_INLINE_CHILDREN` with `KryoStateMachineSerialisationService` throws `java.lang.ClassCastException: class java.util.HashMap cannot be cast to class java.util.List`.
-  - Decoding the default-Kryo `writeClassAndObject` two-child V1 stream in `StateMachineContextSerializerTests` with `StateMachineContextSerializer` throws the same `java.lang.ClassCastException: class java.util.HashMap cannot be cast to class java.util.List`.
-  - The source `byte[]` remains unchanged after the exception.
+  - Both the production-registration replay (`KryoStateMachineSerialisationService`) and the default-Kryo replay (`StateMachineContextSerializer`) execute the `finally` check (passing `assertThat(bytes).containsExactly(original)`) and let `java.lang.ClassCastException: class java.util.HashMap cannot be cast to class java.util.List` escape.
   - Mechanism: after `StateMachineContextSerializer.read` finishes the 7 V1 fields of child 0, `input.canReadInt()` remains true because sibling child 1 and parent fields follow in the buffer. Reading `childRefs` for child 0 consumes child 1 recursively, and child 1's own `if (input.canReadInt())` check consumes the parent `historyStates` `HashMap` and fails casting it to `List`.
   - Scope limit: this replay uses reconstructed V1 bytes and does not establish failure on independently obtained historical release bytes.
 
