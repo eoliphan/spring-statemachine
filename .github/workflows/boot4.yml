@@ -34,14 +34,17 @@ jobs:
           java-version: '17'
           cache: gradle
       - name: Test required persistence cases verifier
-        run: python3 -m unittest discover -s ci -v
+        run: python3 -B -m unittest discover -s ci -v
       - name: Record run start
         id: run_start
-        run: echo "started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+        run: >-
+          python3 -c 'from datetime import datetime, timezone;
+          print("started_at=" + datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")'
+          >> "$GITHUB_OUTPUT"
       - name: Build and test
         id: build
         run: >-
-          ./gradlew --no-parallel --no-build-cache build
+          ./gradlew --no-parallel --no-build-cache --continue build
           :spring-statemachine-data-common:test --rerun
           :spring-statemachine-data-common:spring-statemachine-data-jpa:test --rerun
           :spring-statemachine-data-common:spring-statemachine-data-redis:test --rerun
@@ -51,7 +54,7 @@ jobs:
         run: >-
           python3 ci/verify-required-cases.py
           --required ci/required-persistence-cases.json
-          --reports-dir spring-statemachine-data
+          --reports-dir .
           --not-before "${{ steps.run_start.outputs.started_at }}"
       - uses: actions/upload-artifact@v4
         if: failure()

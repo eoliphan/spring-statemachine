@@ -1,16 +1,20 @@
 {
   "stores": {
     "memory": {
-      "class": "org.springframework.statemachine.data.MemoryAcquisitionContractTests"
+      "class": "org.springframework.statemachine.data.MemoryAcquisitionContractTests",
+      "reportDir": "spring-statemachine-data/build/test-results/test"
     },
     "jpa": {
-      "class": "org.springframework.statemachine.data.jpa.JpaAcquisitionContractTests"
+      "class": "org.springframework.statemachine.data.jpa.JpaAcquisitionContractTests",
+      "reportDir": "spring-statemachine-data/jpa/build/test-results/test"
     },
     "redis": {
-      "class": "org.springframework.statemachine.data.redis.RedisAcquisitionContractTests"
+      "class": "org.springframework.statemachine.data.redis.RedisAcquisitionContractTests",
+      "reportDir": "spring-statemachine-data/redis/build/test-results/test"
     },
     "mongodb": {
-      "class": "org.springframework.statemachine.data.mongodb.MongoDbAcquisitionContractTests"
+      "class": "org.springframework.statemachine.data.mongodb.MongoDbAcquisitionContractTests",
+      "reportDir": "spring-statemachine-data/mongodb/build/test-results/test"
     }
   },
   "cases": [

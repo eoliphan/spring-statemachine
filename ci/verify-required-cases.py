@@ -5,19 +5,21 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
-import os
 import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+
+EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 @dataclass(frozen=True)
 class RequiredEntry:
     store: str
     class_name: str
+    report_dir: Path | None
     case_name: str
 
 
@@ -34,19 +36,23 @@ class SuiteRecord:
     path: Path
     name: str
     timestamp_raw: str | None
-    mtime: float
+    mtime_ns: int
     testcases: tuple[TestCaseRecord, ...]
 
 
 @dataclass(frozen=True)
 class InvalidReportRecord:
     path: Path
-    class_name: str
     detail: str
 
 
 class ManifestError(ValueError):
     """Raised when the required-cases manifest is missing or malformed."""
+
+
+def normalize_case_name(name: str) -> str:
+    stripped = name.strip()
+    return stripped[:-2] if stripped.endswith("()") else stripped
 
 
 def parse_iso_utc(raw: str) -> datetime:
@@ -61,8 +67,34 @@ def parse_iso_utc(raw: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def datetime_to_ns(dt: datetime) -> int:
+    utc = dt.astimezone(timezone.utc)
+    delta = utc - EPOCH_UTC
+    return ((delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds) * 1_000
+
+
 def format_utc(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def format_ns_utc(ns: int) -> str:
+    seconds, rem_ns = divmod(ns, 1_000_000_000)
+    dt = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    ms = rem_ns // 1_000_000
+    return dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{ms:03d}Z"
+
+
+def parse_report_dir(store: str, raw: object) -> Path | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        raise ManifestError(f"store '{store}' 'reportDir' must be a non-empty relative path")
+    posix = PurePosixPath(raw.strip())
+    if posix.is_absolute() or ".." in posix.parts or Path(raw.strip()).is_absolute():
+        raise ManifestError(
+            f"store '{store}' 'reportDir' must be a relative path without '..': {raw}"
+        )
+    return Path(*posix.parts)
 
 
 def extract_detail(elem: ET.Element) -> str:
@@ -109,7 +141,7 @@ def load_required(path: Path) -> list[RequiredEntry]:
 
     shared_cases = data.get("cases", [])
     if not isinstance(shared_cases, list) or not all(
-        isinstance(c, str) and c.strip() for c in shared_cases
+        isinstance(c, str) and normalize_case_name(c) for c in shared_cases
     ):
         raise ManifestError("manifest 'cases' must be a list of non-empty strings")
 
@@ -123,22 +155,26 @@ def load_required(path: Path) -> list[RequiredEntry]:
         class_name = spec.get("class")
         if not isinstance(class_name, str) or not class_name.strip():
             raise ManifestError(f"store '{store}' must define a non-empty 'class' string")
+        report_dir = parse_report_dir(store, spec.get("reportDir"))
         store_cases = spec.get("cases", [])
         if not isinstance(store_cases, list) or not all(
-            isinstance(c, str) and c.strip() for c in store_cases
+            isinstance(c, str) and normalize_case_name(c) for c in store_cases
         ):
             raise ManifestError(f"store '{store}' 'cases' must be a list of non-empty strings")
 
+        store_key = store.strip()
         for case_name in list(shared_cases) + list(store_cases):
-            key = (store.strip(), case_name.strip())
+            normalized = normalize_case_name(case_name)
+            key = (store_key, normalized)
             if key in seen:
-                raise ManifestError(f"duplicate required case: {key[0]} {key[1]}")
+                raise ManifestError(f"duplicate required case: {key[0]} {normalized}")
             seen.add(key)
             entries.append(
                 RequiredEntry(
-                    store=key[0],
+                    store=store_key,
                     class_name=class_name.strip(),
-                    case_name=key[1],
+                    report_dir=report_dir,
+                    case_name=normalized,
                 )
             )
 
@@ -147,58 +183,79 @@ def load_required(path: Path) -> list[RequiredEntry]:
     return entries
 
 
-def discover_reports(
+def load_store_reports(
     reports_dirs: list[Path],
+    class_name: str,
+    report_dir: Path | None,
 ) -> tuple[list[SuiteRecord], list[InvalidReportRecord]]:
     suites: list[SuiteRecord] = []
     invalid_reports: list[InvalidReportRecord] = []
     seen_paths: set[Path] = set()
+    filename = f"TEST-{class_name}.xml"
+
     for root_dir in reports_dirs:
-        for dirpath, dirnames, filenames in os.walk(root_dir):
-            dirnames[:] = sorted(d for d in dirnames if d not in {".git", ".gradle"})
-            for filename in sorted(filenames):
-                if not filename.endswith(".xml"):
-                    continue
-                xml_path = Path(dirpath) / filename
-                resolved = xml_path.resolve()
-                if resolved in seen_paths:
-                    continue
-                seen_paths.add(resolved)
-                try:
-                    tree = ET.parse(xml_path)
-                except ET.ParseError as exc:
-                    if filename.startswith("TEST-"):
-                        inferred_class = filename[len("TEST-") : -len(".xml")]
-                        invalid_reports.append(
-                            InvalidReportRecord(
-                                path=xml_path,
-                                class_name=inferred_class,
-                                detail=f"XML parse error in {xml_path.name}: {exc}",
-                            )
-                        )
-                    continue
-                root = tree.getroot()
-                if root.tag == "testsuite":
-                    elements = [root]
-                elif root.tag == "testsuites":
-                    elements = list(root.findall("testsuite"))
-                else:
-                    continue
-                file_mtime = xml_path.stat().st_mtime
-                for elem in elements:
-                    suite_name = elem.attrib.get("name", "").strip()
-                    ts_raw = elem.attrib.get("timestamp")
-                    ts_clean = ts_raw.strip() if ts_raw is not None else None
-                    cases = [parse_testcase(tc, suite_name) for tc in elem.findall("testcase")]
-                    suites.append(
-                        SuiteRecord(
-                            path=xml_path,
-                            name=suite_name,
-                            timestamp_raw=ts_clean or None,
-                            mtime=file_mtime,
-                            testcases=tuple(cases),
-                        )
-                    )
+        if not root_dir.exists():
+            continue
+        candidate = (root_dir / report_dir / filename) if report_dir is not None else (root_dir / filename)
+        if not candidate.is_file():
+            continue
+        resolved = candidate.resolve()
+        if resolved in seen_paths:
+            continue
+        seen_paths.add(resolved)
+
+        try:
+            tree = ET.parse(candidate)
+        except ET.ParseError as exc:
+            invalid_reports.append(
+                InvalidReportRecord(
+                    path=candidate,
+                    detail=f"XML parse error in {candidate.name}: {exc}",
+                )
+            )
+            continue
+
+        root = tree.getroot()
+        if root.tag == "testsuite":
+            elements = [root]
+        elif root.tag == "testsuites":
+            elements = list(root.findall("testsuite"))
+        else:
+            invalid_reports.append(
+                InvalidReportRecord(
+                    path=candidate,
+                    detail=f"unexpected root element <{root.tag}> in {candidate.name}",
+                )
+            )
+            continue
+
+        mtime_ns = candidate.stat().st_mtime_ns
+        matched_any = False
+        for elem in elements:
+            suite_name = elem.attrib.get("name", "").strip()
+            cases = [parse_testcase(tc, suite_name) for tc in elem.findall("testcase")]
+            if suite_name != class_name and not any(tc.class_name == class_name for tc in cases):
+                continue
+            matched_any = True
+            ts_raw = elem.attrib.get("timestamp")
+            ts_clean = ts_raw.strip() if ts_raw is not None else None
+            suites.append(
+                SuiteRecord(
+                    path=candidate,
+                    name=suite_name,
+                    timestamp_raw=ts_clean or None,
+                    mtime_ns=mtime_ns,
+                    testcases=tuple(cases),
+                )
+            )
+        if not matched_any:
+            invalid_reports.append(
+                InvalidReportRecord(
+                    path=candidate,
+                    detail=f"no testsuite for {class_name} in {candidate.name}",
+                )
+            )
+
     return suites, invalid_reports
 
 
@@ -211,17 +268,14 @@ def check_freshness(suite: SuiteRecord, not_before: datetime) -> str | None:
         return f"invalid testsuite timestamp '{suite.timestamp_raw}' in {suite.path.name}"
     if suite_ts < not_before:
         return f"report timestamp {format_utc(suite_ts)} predates {format_utc(not_before)}"
-    not_before_floor = math.floor(not_before.timestamp())
-    if suite.mtime < not_before_floor:
-        mtime_dt = datetime.fromtimestamp(suite.mtime, tz=timezone.utc)
-        return f"report mtime {format_utc(mtime_dt)} predates {format_utc(not_before)}"
+    not_before_ns = datetime_to_ns(not_before)
+    if suite.mtime_ns < not_before_ns:
+        return f"report mtime {format_ns_utc(suite.mtime_ns)} predates {format_utc(not_before)}"
     return None
 
 
 def matches_case(xml_name: str, required_name: str) -> bool:
-    normalized_xml = xml_name[:-2] if xml_name.endswith("()") else xml_name
-    normalized_req = required_name[:-2] if required_name.endswith("()") else required_name
-    return normalized_xml == normalized_req
+    return normalize_case_name(xml_name) == normalize_case_name(required_name)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -234,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         action="append",
         type=Path,
-        help="Directory containing JUnit XML reports (searched recursively)",
+        help="Root directory containing Gradle JUnit XML report outputs",
     )
     parser.add_argument(
         "--not-before",
@@ -259,11 +313,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     for report_dir in args.reports_dir:
-        if not report_dir.is_dir():
-            print(f"Error: reports directory not found: {report_dir}", file=sys.stderr)
+        if report_dir.exists() and not report_dir.is_dir():
+            print(f"Error: reports path is not a directory: {report_dir}", file=sys.stderr)
             return 2
 
-    suites, invalid_reports = discover_reports(args.reports_dir)
+    store_cache: dict[tuple[str, Path | None], tuple[list[SuiteRecord], list[InvalidReportRecord]]] = {}
 
     passed = 0
     failed = 0
@@ -274,23 +328,29 @@ def main(argv: list[str] | None = None) -> int:
     store_width = max(len(e.store) for e in required)
 
     for entry in required:
-        bad_reports = [r for r in invalid_reports if r.class_name == entry.class_name]
+        cache_key = (entry.class_name, entry.report_dir)
+        if cache_key not in store_cache:
+            store_cache[cache_key] = load_store_reports(
+                args.reports_dir, entry.class_name, entry.report_dir
+            )
+        matching_suites, bad_reports = store_cache[cache_key]
+
         if bad_reports:
             invalid += 1
             reasons = "; ".join(r.detail for r in bad_reports)
             print(f"{'INVALID_REPORT':<16} {entry.store:<{store_width}}  {entry.case_name} ({reasons})")
             continue
 
-        matching_suites = [
-            s
-            for s in suites
-            if s.name == entry.class_name or any(tc.class_name == entry.class_name for tc in s.testcases)
-        ]
         if not matching_suites:
             missing += 1
+            expected = (
+                str(entry.report_dir / f"TEST-{entry.class_name}.xml")
+                if entry.report_dir is not None
+                else f"TEST-{entry.class_name}.xml"
+            )
             print(
                 f"{'MISSING_REPORT':<16} {entry.store:<{store_width}}  {entry.case_name} "
-                f"(no JUnit XML report for {entry.class_name})"
+                f"(no JUnit XML report at {expected})"
             )
             continue
 
