@@ -119,10 +119,16 @@ assertThat(decoded).isEqualTo(root);
 ```
 
 - **Expected successful assertions (for #18 once fixed)**:
-  - `root`: `id="root"`, `state="S2"`, `event="switch"`, `eventHeaders=null`, `extendedState.getVariables()=null`, `historyStates={"S2":"S22"}`, `childReferences=[]`, `childs` size 2 with distinct elements.
-  - `child 0`: `id="root#L"`, `state="S22"`, `event="open-left"`, `eventHeaders=null`, `extendedState.getVariables()=null`, `historyStates={"H2":"S22"}`, `childReferences=[]`, `childs=[]`.
-  - `child 1`: `id="root#R"`, `state="S31"`, `event="open-right"`, `eventHeaders=null`, `extendedState.getVariables()=null`, `historyStates={"H3":"S31"}`, `childReferences=[]`, `childs=[]`.
-  - Source `byte[]` unchanged for retries (verified in `finally` even on failure).
+  - **Production-registration fixture (`LegacyContextFixtureTests.RECONSTRUCTED_V1_TWO_INLINE_CHILDREN`)**:
+    - `root`: `id="root"`, `state="S2"`, `event="switch"`, `eventHeaders=null`, `extendedState != null` with `extendedState.getVariables()=null`, `historyStates={"S2":"S22"}`, `childReferences=[]`, `childs` size 2 with distinct elements.
+    - `child 0`: `id="root#L"`, `state="S22"`, `event="open-left"`, `eventHeaders=null`, `extendedState != null` with `extendedState.getVariables()=null`, `historyStates={"H2":"S22"}`, `childReferences=[]`, `childs=[]`.
+    - `child 1`: `id="root#R"`, `state="S31"`, `event="open-right"`, `eventHeaders=null`, `extendedState != null` with `extendedState.getVariables()=null`, `historyStates={"H3":"S31"}`, `childReferences=[]`, `childs=[]`.
+    - Source `byte[]` unchanged for retries (verified in `finally` even on failure).
+  - **Default-Kryo direct replay (`StateMachineContextSerializerTests.reconstructedV1WithTwoChildrenDecodesWithV1Reader`)**:
+    - `root`: `id="root"`, `state="S2"`, `event="switch"`, `eventHeaders={"rootHeader":"rootValue"}`, `extendedState.getVariables()={"rootKey":"rootVar"}`, `historyStates={"S2":"S22"}`, `childReferences=[]`, `childs` size 2 with distinct elements.
+    - `child 0`: `id="root#L"`, `state="S22"`, `event="open-left"`, `eventHeaders={"h1":"v1"}`, `extendedState.getVariables()={"k1":"val1"}`, `historyStates={"H2":"S22"}`, `childReferences=[]`, `childs=[]`.
+    - `child 1`: `id="root#R"`, `state="S31"`, `event="open-right"`, `eventHeaders={"h2":"v2"}`, `extendedState.getVariables()={"k2":"val2"}`, `historyStates={"H3":"S31"}`, `childReferences=[]`, `childs=[]`.
+    - Source `byte[]` unchanged for retries (verified in `finally` even on failure).
 - **Observed baseline results at `a7788fb8`**:
   - Both the production-registration replay (`KryoStateMachineSerialisationService`) and the default-Kryo replay (`StateMachineContextSerializer`) execute the `finally` check (passing `assertThat(bytes).containsExactly(original)`) and let `java.lang.ClassCastException: class java.util.HashMap cannot be cast to class java.util.List` escape.
   - Mechanism: after `StateMachineContextSerializer.read` finishes the 7 V1 fields of child 0, `input.canReadInt()` remains true because sibling child 1 and parent fields follow in the buffer. Reading `childRefs` for child 0 consumes child 1 recursively, and child 1's own `if (input.canReadInt())` check consumes the parent `historyStates` `HashMap` and fails casting it to `List`.

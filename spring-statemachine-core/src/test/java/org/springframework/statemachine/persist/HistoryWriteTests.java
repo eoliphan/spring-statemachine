@@ -112,10 +112,25 @@ class HistoryWriteTests {
 				assertThat(write.outgoingPosition()).isEqualTo("S22");
 				assertThat(write.rememberedValues()).isEmpty();
 			});
+			var lastOpenOrderWrite = openWrites.stream()
+					.filter(write -> "order".equals(write.key()))
+					.reduce((first, second) -> second)
+					.orElseThrow();
 			var afterOpen = store.read("order");
 			assertThat(afterOpen).isNotNull();
 			assertThat(afterOpen.getId()).isEqualTo("order");
 			assertThat(afterOpen.getState()).isEqualTo("S22");
+			assertThat(afterOpen.getState()).isEqualTo(lastOpenOrderWrite.outgoingPosition());
+			assertThat(afterOpen.getHistoryStates()).isEqualTo(lastOpenOrderWrite.rememberedValues());
+
+			// Guard the S3 history marker configuration before switching.
+			var s3Child = (AbstractStateMachine<String, String>) submachine(machine, "S3");
+			if (declareHistory) {
+				assertThat(s3Child.getHistoryState()).isNotNull();
+				assertThat(remembered(s3Child)).isNull();
+			} else {
+				assertThat(s3Child.getHistoryState()).isNull();
+			}
 
 			// Sibling switch: S2 -> S3 with child initialization to S31.
 			int writesBeforeSwitch = store.writes.size();
@@ -172,6 +187,20 @@ class HistoryWriteTests {
 			assertThat(latest.getId()).isEqualTo("order");
 			assertThat(latest.getState()).isEqualTo(lastOrderWrite.outgoingPosition());
 			assertThat(latest.getHistoryStates()).isEqualTo(lastOrderWrite.rememberedValues());
+
+			if (!declareHistory) {
+				boolean childWroteS31 = subsequentChildWrites.stream().anyMatch(write ->
+						"initial".equals(write.phase())
+						&& "child".equals(write.machine())
+						&& "order".equals(write.key())
+						&& List.of("S31").equals(write.activeConfiguration())
+						&& "S31".equals(write.outgoingPosition()));
+				boolean consolidatedCompleteS31 = "S31".equals(latest.getState())
+						&& "S22".equals(latest.getHistoryStates().get("S2"));
+				assertThat(childWroteS31 || consolidatedCompleteS31)
+						.as("no-H3 variant must record initial child order/S31 write or consolidated final S31 with S2->S22")
+						.isTrue();
+			}
 
 			reporter.publishEntry("rootSwitchWrite", rootSwitchWrite.toString());
 			reporter.publishEntry("subsequentChildWrites", subsequentChildWrites.toString());
