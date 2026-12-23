@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import stat
 import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -52,7 +53,9 @@ class ManifestError(ValueError):
 
 def normalize_case_name(name: str) -> str:
     stripped = name.strip()
-    return stripped[:-2] if stripped.endswith("()") else stripped
+    while stripped.endswith("()"):
+        stripped = stripped[:-2].strip()
+    return stripped
 
 
 def parse_iso_utc(raw: str) -> datetime:
@@ -61,10 +64,13 @@ def parse_iso_utc(raw: str) -> datetime:
         raise ValueError("empty timestamp")
     if text.endswith("Z") or text.endswith("z"):
         text = text[:-1] + "+00:00"
-    dt = datetime.fromisoformat(text)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+    try:
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError(f"timestamp out of range: {raw}") from exc
 
 
 def datetime_to_ns(dt: datetime) -> int:
@@ -79,7 +85,10 @@ def format_utc(dt: datetime) -> str:
 
 def format_ns_utc(ns: int) -> str:
     seconds, rem_ns = divmod(ns, 1_000_000_000)
-    dt = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    try:
+        dt = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return f"{ns}ns"
     ms = rem_ns // 1_000_000
     return dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{ms:03d}Z"
 
@@ -130,6 +139,8 @@ def load_required(path: Path) -> list[RequiredEntry]:
         raise ManifestError(f"required cases file not found: {path}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ManifestError(f"cannot read required cases file {path}: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise ManifestError(f"invalid JSON in {path}: {exc}") from exc
     if not isinstance(data, dict):
@@ -194,23 +205,51 @@ def load_store_reports(
     filename = f"TEST-{class_name}.xml"
 
     for root_dir in reports_dirs:
-        if not root_dir.exists():
-            continue
         candidate = (root_dir / report_dir / filename) if report_dir is not None else (root_dir / filename)
-        if not candidate.is_file():
+        try:
+            st = candidate.stat()
+        except (FileNotFoundError, NotADirectoryError):
             continue
-        resolved = candidate.resolve()
+        except OSError as exc:
+            invalid_reports.append(
+                InvalidReportRecord(
+                    path=candidate,
+                    detail=f"cannot stat report {candidate.name}: {exc}",
+                )
+            )
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        try:
+            resolved = candidate.resolve()
+        except OSError as exc:
+            invalid_reports.append(
+                InvalidReportRecord(
+                    path=candidate,
+                    detail=f"cannot access report {candidate.name}: {exc}",
+                )
+            )
+            continue
         if resolved in seen_paths:
             continue
         seen_paths.add(resolved)
 
+        mtime_ns = st.st_mtime_ns
         try:
             tree = ET.parse(candidate)
-        except ET.ParseError as exc:
+        except OSError as exc:
             invalid_reports.append(
                 InvalidReportRecord(
                     path=candidate,
-                    detail=f"XML parse error in {candidate.name}: {exc}",
+                    detail=f"cannot read report {candidate.name}: {exc}",
+                )
+            )
+            continue
+        except (ET.ParseError, LookupError, UnicodeError, ValueError) as exc:
+            invalid_reports.append(
+                InvalidReportRecord(
+                    path=candidate,
+                    detail=f"invalid XML report {candidate.name}: {exc}",
                 )
             )
             continue
@@ -229,7 +268,6 @@ def load_store_reports(
             )
             continue
 
-        mtime_ns = candidate.stat().st_mtime_ns
         matched_any = False
         for elem in elements:
             suite_name = elem.attrib.get("name", "").strip()

@@ -636,6 +636,198 @@ class VerifyRequiredCasesCommandTests(unittest.TestCase):
             self.assertEqual(store_res.returncode, 2, msg=store_res.stdout + store_res.stderr)
             self.assertIn("duplicate required case", store_res.stderr)
 
+            whitespace_alias = write_fixture_manifest(
+                root,
+                {
+                    "stores": FIXTURE_MANIFEST_DATA["stores"],
+                    "cases": [
+                        "reacquireRestoresBeforeAutoStart",
+                        "reacquireRestoresBeforeAutoStart ()",
+                    ],
+                },
+            )
+            ws_res = run_verifier(root, manifest=whitespace_alias)
+            self.assertEqual(ws_res.returncode, 2, msg=ws_res.stdout + ws_res.stderr)
+            self.assertIn("duplicate required case", ws_res.stderr)
+
+    def test_unreadable_xml_reports_invalid_and_continues_other_stores(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("chmod 000 does not block root reads")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = write_fixture_manifest(root)
+            reports_root = root / "reports"
+            now = datetime.now(timezone.utc)
+            not_before = format_utc(now - timedelta(seconds=5))
+            report_ts = format_utc(now)
+            unreadable_path: Path | None = None
+            for store, spec in FIXTURE_MANIFEST_DATA["stores"].items():
+                xml_path = write_store_report(
+                    reports_root,
+                    spec,
+                    [(case, "pass", "") for case in MANDATORY_CASES],
+                    timestamp=report_ts,
+                )
+                if store == "memory":
+                    unreadable_path = xml_path
+            assert unreadable_path is not None
+            os.chmod(unreadable_path, 0)
+            try:
+                result = run_verifier(reports_root, manifest=manifest, not_before=not_before)
+            finally:
+                os.chmod(unreadable_path, 0o600)
+
+            self.assertEqual(result.returncode, 1, msg=result.stdout + result.stderr)
+            self.assertEqual(result.stderr, "", msg=result.stderr)
+            for case in MANDATORY_CASES:
+                self.assertRegex(result.stdout, rf"INVALID_REPORT\s+memory\s+{case}\b")
+            for store in ("jpa", "redis", "mongodb"):
+                for case in MANDATORY_CASES:
+                    self.assertRegex(result.stdout, rf"PASS\s+{store}\s+{case}\b")
+            self.assertIn("6 passed", result.stdout)
+            self.assertIn("2 invalid", result.stdout)
+
+    def test_timestamp_offset_underflow_is_handled_for_xml_and_cutoff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = write_fixture_manifest(root)
+            reports_root = root / "reports"
+            now = datetime.now(timezone.utc)
+            not_before = format_utc(now - timedelta(seconds=5))
+            report_ts = format_utc(now)
+            for store, spec in FIXTURE_MANIFEST_DATA["stores"].items():
+                ts = "0001-01-01T00:00:00+01:00" if store == "memory" else report_ts
+                write_store_report(
+                    reports_root,
+                    spec,
+                    [(case, "pass", "") for case in MANDATORY_CASES],
+                    timestamp=ts,
+                )
+
+            xml_res = run_verifier(reports_root, manifest=manifest, not_before=not_before)
+            self.assertEqual(xml_res.returncode, 1, msg=xml_res.stdout + xml_res.stderr)
+            self.assertEqual(xml_res.stderr, "", msg=xml_res.stderr)
+            for case in MANDATORY_CASES:
+                self.assertRegex(xml_res.stdout, rf"STALE_REPORT\s+memory\s+{case}\b")
+            for store in ("jpa", "redis", "mongodb"):
+                for case in MANDATORY_CASES:
+                    self.assertRegex(xml_res.stdout, rf"PASS\s+{store}\s+{case}\b")
+            self.assertIn("6 passed", xml_res.stdout)
+            self.assertIn("2 stale", xml_res.stdout)
+
+            cutoff_res = run_verifier(
+                reports_root, manifest=manifest, not_before="0001-01-01T00:00:00+01:00"
+            )
+            self.assertEqual(cutoff_res.returncode, 2, msg=cutoff_res.stdout + cutoff_res.stderr)
+            self.assertIn("invalid --not-before timestamp", cutoff_res.stderr)
+
+    def test_unknown_xml_encoding_reports_invalid_and_continues_other_stores(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = write_fixture_manifest(root)
+            reports_root = root / "reports"
+            now = datetime.now(timezone.utc)
+            not_before = format_utc(now - timedelta(seconds=5))
+            report_ts = format_utc(now)
+            for store, spec in FIXTURE_MANIFEST_DATA["stores"].items():
+                xml_path = write_store_report(
+                    reports_root,
+                    spec,
+                    [(case, "pass", "") for case in MANDATORY_CASES],
+                    timestamp=report_ts,
+                )
+                if store == "memory":
+                    xml_path.write_text(
+                        xml_path.read_text(encoding="utf-8").replace(
+                            'encoding="UTF-8"', 'encoding="bogus-no-encoding"'
+                        ),
+                        encoding="utf-8",
+                    )
+
+            result = run_verifier(reports_root, manifest=manifest, not_before=not_before)
+
+            self.assertEqual(result.returncode, 1, msg=result.stdout + result.stderr)
+            self.assertEqual(result.stderr, "", msg=result.stderr)
+            for case in MANDATORY_CASES:
+                self.assertRegex(result.stdout, rf"INVALID_REPORT\s+memory\s+{case}\b")
+            for store in ("jpa", "redis", "mongodb"):
+                for case in MANDATORY_CASES:
+                    self.assertRegex(result.stdout, rf"PASS\s+{store}\s+{case}\b")
+            self.assertIn("6 passed", result.stdout)
+            self.assertIn("2 invalid", result.stdout)
+
+    def test_wrong_class_report_at_required_path_fails_naming_store_and_cases(self) -> None:
+        unrelated_class = "org.springframework.statemachine.data.UnrelatedContractTests"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = write_fixture_manifest(root)
+            reports_root = root / "reports"
+            now = datetime.now(timezone.utc)
+            not_before = format_utc(now - timedelta(seconds=5))
+            report_ts = format_utc(now)
+            for store, spec in FIXTURE_MANIFEST_DATA["stores"].items():
+                if store == "memory":
+                    write_suite_xml(
+                        reports_root / spec["reportDir"],
+                        unrelated_class,
+                        [(case, "pass", "") for case in MANDATORY_CASES],
+                        timestamp=report_ts,
+                        filename=f"TEST-{spec['class']}.xml",
+                    )
+                else:
+                    write_store_report(
+                        reports_root,
+                        spec,
+                        [(case, "pass", "") for case in MANDATORY_CASES],
+                        timestamp=report_ts,
+                    )
+
+            result = run_verifier(reports_root, manifest=manifest, not_before=not_before)
+
+            self.assertEqual(result.returncode, 1, msg=result.stdout + result.stderr)
+            for case in MANDATORY_CASES:
+                self.assertRegex(result.stdout, rf"INVALID_REPORT\s+memory\s+{case}\b")
+            for store in ("jpa", "redis", "mongodb"):
+                for case in MANDATORY_CASES:
+                    self.assertRegex(result.stdout, rf"PASS\s+{store}\s+{case}\b")
+            self.assertIn("6 passed", result.stdout)
+            self.assertIn("2 invalid", result.stdout)
+
+        # Also check matching suite name with wrong testcase classname.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = write_fixture_manifest(root)
+            reports_root = root / "reports"
+            now = datetime.now(timezone.utc)
+            not_before = format_utc(now - timedelta(seconds=5))
+            report_ts = format_utc(now)
+            for store, spec in FIXTURE_MANIFEST_DATA["stores"].items():
+                xml_path = write_store_report(
+                    reports_root,
+                    spec,
+                    [(case, "pass", "") for case in MANDATORY_CASES],
+                    timestamp=report_ts,
+                )
+                if store == "memory":
+                    xml_path.write_text(
+                        xml_path.read_text(encoding="utf-8").replace(
+                            f'classname="{spec["class"]}"',
+                            f'classname="{unrelated_class}"',
+                        ),
+                        encoding="utf-8",
+                    )
+
+            result = run_verifier(reports_root, manifest=manifest, not_before=not_before)
+
+            self.assertEqual(result.returncode, 1, msg=result.stdout + result.stderr)
+            for case in MANDATORY_CASES:
+                self.assertRegex(result.stdout, rf"MISSING_CASE\s+memory\s+{case}\b")
+            for store in ("jpa", "redis", "mongodb"):
+                for case in MANDATORY_CASES:
+                    self.assertRegex(result.stdout, rf"PASS\s+{store}\s+{case}\b")
+            self.assertIn("6 passed", result.stdout)
+            self.assertIn("2 missing", result.stdout)
+
     def test_per_store_cases_manifest_supports_smoke_suite_reuse(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
