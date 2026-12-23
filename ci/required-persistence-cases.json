@@ -1,0 +1,20 @@
+{
+  "stores": {
+    "memory": {
+      "class": "org.springframework.statemachine.data.MemoryAcquisitionContractTests"
+    },
+    "jpa": {
+      "class": "org.springframework.statemachine.data.jpa.JpaAcquisitionContractTests"
+    },
+    "redis": {
+      "class": "org.springframework.statemachine.data.redis.RedisAcquisitionContractTests"
+    },
+    "mongodb": {
+      "class": "org.springframework.statemachine.data.mongodb.MongoDbAcquisitionContractTests"
+    }
+  },
+  "cases": [
+    "reacquireRestoresBeforeAutoStart",
+    "deferredStartupKeepsMissingAndExistingRecordsIndependent"
+  ]
+}
