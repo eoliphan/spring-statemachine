@@ -196,13 +196,12 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 
 	@Override
 	public Mono<Void> queueEvent(Mono<Message<E>> message, StateMachineExecutorCallback callback) {
-		Flux<Message<E>> messages = Flux.merge(message, Flux.fromIterable(deferList));
-
 		MonoSinkStateMachineExecutorCallback triggerCallback = new MonoSinkStateMachineExecutorCallback();
 		Mono<Void> triggerCallbackSink = Mono.create(triggerCallback);
 
-		return messages
-			.flatMap(m -> handleEvent(m, callback, triggerCallback))
+		return Flux.merge(
+				message.flatMap(m -> handleEvent(m, false, callback, triggerCallback)),
+				Flux.fromIterable(deferList).flatMap(m -> handleEvent(m, true, callback, triggerCallback)))
 			.flatMap(tqi -> Mono.fromRunnable(() -> {
 					triggerSink.emitNext(tqi, EmitFailureHandler.FAIL_FAST);
 				})
@@ -211,7 +210,8 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 			.and(triggerCallbackSink);
 	}
 
-	private Mono<TriggerQueueItem> handleEvent(Message<E> queuedEvent, StateMachineExecutorCallback callback, StateMachineExecutorCallback triggerCallback) {
+	private Mono<TriggerQueueItem> handleEvent(Message<E> queuedEvent, boolean recalled,
+			StateMachineExecutorCallback callback, StateMachineExecutorCallback triggerCallback) {
 		if (log.isDebugEnabled()) {
 			log.debug("Handling message " + queuedEvent);
 		}
@@ -219,7 +219,7 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 			State<S,E> currentState = stateMachine.getState();
 			if ((currentState != null && currentState.shouldDefer(queuedEvent))) {
 				log.info("Current state " + currentState + " deferred event " + queuedEvent);
-				return Mono.just(new TriggerQueueItem(null, queuedEvent, callback, triggerCallback));
+				return Mono.just(new TriggerQueueItem(null, queuedEvent, recalled, callback, triggerCallback));
 			}
 			TriggerContext<S, E> triggerContext = new DefaultTriggerContext<S, E>(queuedEvent.getPayload());
 			return Flux.fromIterable(transitions)
@@ -237,8 +237,7 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 						});
 				})
 				.next()
-				.doOnNext(trigger -> deferList.remove(queuedEvent))
-				.map(trigger -> new TriggerQueueItem(trigger, queuedEvent, callback, triggerCallback));
+				.map(trigger -> new TriggerQueueItem(trigger, queuedEvent, recalled, callback, triggerCallback));
 		});
 	}
 
@@ -288,9 +287,11 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 					}
 				}
 
-				// go through candidates and transit max one, sort before handling
-				trans.sort(transitionComparator);
-				ret = handleTriggerTrans(trans, queuedMessage).then();
+				if (!queueItem.recalled || claimDeferredEvent(queueItem.message, trans, currentState)) {
+					// go through candidates and transit max one, sort before handling
+					trans.sort(transitionComparator);
+					ret = handleTriggerTrans(trans, queuedMessage).then();
+				}
 			}
 
 			List<Transition<S, E>> transWithGuards = new ArrayList<>();
@@ -336,6 +337,21 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 				REACTOR_CONTEXT_TRIGGER_ERRORS, new ExecutorExceptionHolder()));
 	}
 
+
+	/**
+	 * Claims a deferred event for the current state. Several queue items may refer
+	 * to the same deferred event, because every accepted event recalls the whole
+	 * defer list. The event stays in that list until one item can act on it, and
+	 * only the item which removes it may do so.
+	 */
+	private boolean claimDeferredEvent(Message<E> message, List<Transition<S, E>> candidates, State<S, E> currentState) {
+		if (currentState.shouldDefer(message)) {
+			return false;
+		}
+		boolean handled = candidates.stream()
+			.anyMatch(t -> StateMachineUtils.containsAtleastOne(t.getSource().getIds(), currentState.getIds()));
+		return handled && deferList.remove(message);
+	}
 
 	private Mono<Void> handleInitialTrans(Transition<S, E> tran, Message<E> queuedMessage) {
 		return Mono.defer(() -> {
@@ -456,7 +472,7 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 						if (log.isDebugEnabled()) {
 							log.debug("TimedTrigger triggered " + trigger);
 						}
-						Mono.just(new TriggerQueueItem(trigger, null, null, null))
+						Mono.just(new TriggerQueueItem(trigger, null, false, null, null))
 							.flatMap(tqi -> Mono.fromCallable(() -> {
 									triggerSink.emitNext(tqi, EmitFailureHandler.FAIL_FAST);
 									return null;
@@ -503,12 +519,16 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 	private class TriggerQueueItem {
 		Trigger<S, E> trigger;
 		Message<E> message;
+		// true if message comes from the defer list, where it stays until claimed
+		boolean recalled;
 		StateMachineExecutorCallback callback;
 		StateMachineExecutorCallback triggerCallback;
 
-		public TriggerQueueItem(Trigger<S, E> trigger, Message<E> message, StateMachineExecutorCallback callback, StateMachineExecutorCallback triggerCallback) {
+		public TriggerQueueItem(Trigger<S, E> trigger, Message<E> message, boolean recalled,
+				StateMachineExecutorCallback callback, StateMachineExecutorCallback triggerCallback) {
 			this.trigger = trigger;
 			this.message = message;
+			this.recalled = recalled;
 			this.callback = callback;
 			this.triggerCallback = triggerCallback;
 		}
