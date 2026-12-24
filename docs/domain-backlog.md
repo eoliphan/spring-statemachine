@@ -67,6 +67,6 @@ assertThat(latest.getState()).isEqualTo("S31");
 assertThat(latest.getHistoryStates()).containsEntry("S2", "S22");
 ```
 
-LegacyContextFixtureTests pins two Base64 records. To reproduce them, copy the test into an isolated f3e75af2 source tree. In roundTrip print `Base64.getEncoder().encodeToString(codec.serialiseStateMachineContext(saved))` before comparison and run the Kryo test with `--rerun-tasks --info`. Keep the default registrations, collection types and field order. Retain the originals when adding a new writer version.
+LegacyContextFixtureTests pins two original Base64 records from `f3e75af2`, a current-writer two-child record and a reconstructed V1 two-child record. See [persistence fixtures and replays](persistence-fixtures-and-replays.md) for fixture classification, provenance, regeneration commands and the isolated failing replays for #15 and #18.
 
 See the [model experiments](../models/README.md) for #12 and #14, including deliberately failing controls and remaining Java coverage.

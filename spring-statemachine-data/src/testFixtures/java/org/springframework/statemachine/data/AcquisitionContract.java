@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -31,6 +32,7 @@ import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.statemachine.StateMachine;
 import org.springframework.statemachine.StateMachineEventResult.ResultType;
 import org.springframework.statemachine.config.StateMachineBuilder;
+import org.springframework.statemachine.config.configurers.StateConfigurer.History;
 import org.springframework.statemachine.persist.StateMachineRuntimePersister;
 import org.springframework.statemachine.service.DefaultStateMachineService;
 
@@ -212,5 +214,56 @@ public abstract class AcquisitionContract {
 		assertThat(after).isNotNull();
 		assertThat(after.getId()).isEqualTo(id);
 		assertThat(after.getState()).isEqualTo("S23");
+	}
+
+	@Test
+	void reacquireRestoresPopulatedShallowHistory() throws Exception {
+		var history = serviceFor(builder -> {
+			builder.configureStates()
+					.withStates()
+						.initial("S1", context -> effects.add("S1"))
+						.state("S2")
+						.state("S3")
+					.and().withStates()
+						.parent("S2")
+						.initial("S21")
+						.state("S22")
+						.history("H2", History.SHALLOW);
+			builder.configureTransitions()
+					.withExternal().source("S1").target("S22").event("open")
+					.and().withExternal().source("S2").target("S3").event("leave")
+					.and().withExternal().source("S3").target("H2").event("reenter");
+		});
+
+		var original = history.acquireStateMachine(id);
+		assertThat(original.getState().getIds()).containsExactly("S1");
+		assertThat(send(original, "open")).contains(ResultType.ACCEPTED);
+		assertThat(original.getState().getIds()).containsExactlyInAnyOrder("S2", "S22");
+		assertThat(send(original, "leave")).contains(ResultType.ACCEPTED);
+		assertThat(original.getState().getIds()).containsExactly("S3");
+
+		var saved = store.read(id);
+		assertThat(saved).isNotNull();
+		assertThat(saved.getId()).isEqualTo(id);
+		assertThat(saved.getState()).isEqualTo("S3");
+		assertThat(saved.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22"));
+
+		history.releaseStateMachine(id);
+		effects.clear();
+
+		var stored = store.read(id);
+		assertThat(stored).isNotNull();
+		assertThat(stored.getId()).isEqualTo(id);
+		assertThat(stored.getState()).isEqualTo("S3");
+		assertThat(stored.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22"));
+
+		var restored = history.acquireStateMachine(id);
+		assertThat(restored).isNotSameAs(original);
+		assertThat(((Lifecycle) restored).isRunning()).isTrue();
+		assertThat(effects).isEmpty();
+		assertThat(restored.getState().getIds()).containsExactly("S3");
+
+		assertThat(send(restored, "reenter")).contains(ResultType.ACCEPTED);
+		assertThat(restored.getState().getIds()).containsExactlyInAnyOrder("S2", "S22");
 	}
 }
