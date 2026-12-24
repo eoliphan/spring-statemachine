@@ -134,11 +134,22 @@ def parse_testcase(tc: ET.Element, default_class: str) -> TestCaseRecord:
     return TestCaseRecord(class_name=tc_class, name=tc_name, status="PASS")
 
 
+def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ManifestError(f"duplicate key in required cases file: '{key}'")
+        result[key] = value
+    return result
+
+
 def load_required(path: Path) -> list[RequiredEntry]:
     if not path.is_file():
         raise ManifestError(f"required cases file not found: {path}")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys
+        )
     except OSError as exc:
         raise ManifestError(f"cannot read required cases file {path}: {exc}") from exc
     except json.JSONDecodeError as exc:
@@ -173,6 +184,9 @@ def load_required(path: Path) -> list[RequiredEntry]:
         ):
             raise ManifestError(f"store '{store}' 'cases' must be a list of non-empty strings")
 
+        if not shared_cases and not store_cases:
+            raise ManifestError(f"store '{store}' has no required cases")
+
         store_key = store.strip()
         for case_name in list(shared_cases) + list(store_cases):
             normalized = normalize_case_name(case_name)
@@ -189,8 +203,6 @@ def load_required(path: Path) -> list[RequiredEntry]:
                 )
             )
 
-    if not entries:
-        raise ManifestError("manifest produced zero required cases")
     return entries
 
 

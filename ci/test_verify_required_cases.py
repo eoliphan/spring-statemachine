@@ -870,6 +870,51 @@ class VerifyRequiredCasesCommandTests(unittest.TestCase):
             self.assertRegex(result.stdout, r"PASS\s+end-smoke\s+testEndSmoke\b")
             self.assertRegex(result.stdout, r"SKIPPED\s+timer-smoke\s+testTimerSmoke\b")
 
+    def test_store_without_required_cases_is_rejected(self) -> None:
+        for jpa_cases in ({}, {"cases": []}):
+            with self.subTest(jpa_cases=jpa_cases), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                stores = {
+                    store: {**spec, "cases": list(MANDATORY_CASES)}
+                    for store, spec in FIXTURE_MANIFEST_DATA["stores"].items()
+                }
+                now = datetime.now(timezone.utc)
+                for spec in stores.values():
+                    write_store_report(
+                        root, spec, [(c, "pass", "") for c in MANDATORY_CASES], format_utc(now)
+                    )
+                control = run_verifier(root, manifest=write_fixture_manifest(root, {"stores": stores}))
+                self.assertEqual(control.returncode, 0, msg=control.stdout + control.stderr)
+
+                stores["jpa"] = {**FIXTURE_MANIFEST_DATA["stores"]["jpa"], **jpa_cases}
+                result = run_verifier(root, manifest=write_fixture_manifest(root, {"stores": stores}))
+                self.assertEqual(result.returncode, 2, msg=result.stdout + result.stderr)
+                self.assertIn("store 'jpa' has no required cases", result.stderr)
+
+    def test_duplicate_manifest_keys_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = datetime.now(timezone.utc)
+            for spec in FIXTURE_MANIFEST_DATA["stores"].values():
+                write_store_report(
+                    root, spec, [(c, "pass", "") for c in MANDATORY_CASES], format_utc(now)
+                )
+            manifest = write_fixture_manifest(root)
+            control = run_verifier(root, manifest=manifest)
+            self.assertEqual(control.returncode, 0, msg=control.stdout + control.stderr)
+
+            text = manifest.read_text(encoding="utf-8")
+            for key, duplicate in (
+                ("cases", text.replace('"cases": [', '"cases": ["mustFail"],\n  "cases": [', 1)),
+                ("jpa", text.replace('"jpa": {', '"jpa": {"class": "missing"},\n    "jpa": {', 1)),
+            ):
+                with self.subTest(key=key):
+                    self.assertNotEqual(duplicate, text)
+                    manifest.write_text(duplicate, encoding="utf-8")
+                    result = run_verifier(root, manifest=manifest)
+                    self.assertEqual(result.returncode, 2, msg=result.stdout + result.stderr)
+                    self.assertIn(f"duplicate key in required cases file: '{key}'", result.stderr)
+
     def test_empty_manifest_or_file_as_reports_dir_exits_two(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
