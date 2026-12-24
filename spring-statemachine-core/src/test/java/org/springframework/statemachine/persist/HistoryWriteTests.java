@@ -287,6 +287,24 @@ class HistoryWriteTests {
 		}
 	}
 
+	@Test
+	void resetAcceptsImmutableEmptyAndKeyedHistory() throws Exception {
+		// Reset the same machine twice at S1: the second reset must still restore history.
+		var machine = machine(true);
+		try {
+			var child = ((AbstractState<String, String>) machine.getStates().stream()
+					.filter(s -> "S2".equals(s.getId())).findFirst().orElseThrow()).getSubmachine();
+			for (var history : List.of(Map.<String, String>of(), Map.of("S2", "S22"))) {
+				var snapshot = new DefaultStateMachineContext<String, String>("S1", null, null, null, history, "order");
+				machine.getStateMachineAccessor().withRegion().resetStateMachineReactively(snapshot).block();
+				assertThat(machine.getState().getId()).isEqualTo("S1");
+				assertThat(remembered(child)).isEqualTo(history.get("S2"));
+			}
+		} finally {
+			machine.stopReactively().block();
+		}
+	}
+
 	private record CallbackContext(String phase, String machine, List<String> activeConfiguration) {
 	}
 

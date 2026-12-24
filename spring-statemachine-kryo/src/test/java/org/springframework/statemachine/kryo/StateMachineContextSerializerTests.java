@@ -46,6 +46,29 @@ import com.esotericsoftware.kryo.io.Output;
  */
 public class StateMachineContextSerializerTests {
 
+	@Test
+	public void testAnonymousContextWithChilds() {
+		// Contexts without ids: the id of a parent with inline children is optional.
+		Kryo kryo = new Kryo();
+		StateMachineContextSerializer<String, String> serializer = new StateMachineContextSerializer<>();
+		kryo.addDefaultSerializer(StateMachineContext.class, serializer);
+
+		StateMachineContext<String, String> child = new DefaultStateMachineContext<String, String>(new ArrayList<>(), "child", "event1",
+				new HashMap<String, Object>(), new DefaultExtendedState());
+		List<StateMachineContext<String, String>> childs = new ArrayList<>();
+		childs.add(child);
+		StateMachineContext<String, String> root = new DefaultStateMachineContext<String, String>(childs, "root", "event2",
+				new HashMap<String, Object>(), new DefaultExtendedState());
+
+		ByteArrayOutputStream outStream = new ByteArrayOutputStream();
+		Output output = new Output(outStream);
+		kryo.writeClassAndObject(output, root);
+		output.flush();
+
+		Input input = new Input(new ByteArrayInputStream(outStream.toByteArray()));
+		kryo.readClassAndObject(input);
+	}
+
 	@SuppressWarnings("unchecked")
 	@Test
 	public void testContextWithChilds() {

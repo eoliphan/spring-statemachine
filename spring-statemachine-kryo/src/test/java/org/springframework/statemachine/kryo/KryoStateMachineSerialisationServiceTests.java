@@ -36,6 +36,26 @@ import org.springframework.statemachine.support.DefaultStateMachineContext;
 public class KryoStateMachineSerialisationServiceTests {
 
 	@Test
+	public void testAnonymousContextWithChilds() throws Exception {
+		// Contexts without ids: siblings must not be merged and a parent id is optional.
+		StateMachineContext<String, String> child1 = new DefaultStateMachineContext<String, String>("child1", null, null,
+				new DefaultExtendedState());
+		StateMachineContext<String, String> child2 = new DefaultStateMachineContext<String, String>("child2", null, null,
+				new DefaultExtendedState());
+		List<StateMachineContext<String, String>> childs = new ArrayList<>();
+		childs.add(child1);
+		childs.add(child2);
+		StateMachineContext<String, String> root = new DefaultStateMachineContext<String, String>(childs, "root", null,
+				null, new DefaultExtendedState());
+
+		KryoStateMachineSerialisationService<String, String> service = new KryoStateMachineSerialisationService<>();
+		byte[] bytes = service.serialiseStateMachineContext(root);
+
+		StateMachineContext<String, String> context = service.deserialiseStateMachineContext(bytes);
+		assertThat(context.getChilds()).hasSize(2);
+	}
+
+	@Test
 	public void testContextWithChilds() throws Exception {
 		StateMachineContext<String, String> child1 = new DefaultStateMachineContext<>(
 				new ArrayList<>(List.of("ref-1")), new ArrayList<>(), "child1", "event1",
