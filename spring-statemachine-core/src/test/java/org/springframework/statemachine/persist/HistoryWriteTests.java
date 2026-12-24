@@ -169,12 +169,21 @@ class HistoryWriteTests {
 			assertThat(rootSwitchWrite.outgoingPosition()).isEqualTo("S3");
 			assertThat(rootSwitchWrite.rememberedValues()).containsEntry("S2", "S22");
 
-			// 2. Subsequent child initialization and any child writes.
-			var subsequentChildWrites = switchWrites.subList(1, switchWrites.size());
-			assertThat(subsequentChildWrites).allSatisfy(write -> {
-				assertThat(write.machine()).isEqualTo("child");
+			// 2. Later writes are child initialization saves of S31 or a complete root save.
+			var subsequentWrites = switchWrites.subList(1, switchWrites.size());
+			assertThat(subsequentWrites).allSatisfy(write -> {
 				assertThat(write.key()).isEqualTo("order");
+				assertThat(write.outgoingPosition()).isEqualTo("S31");
+				if ("root".equals(write.machine())) {
+					assertThat(write.rememberedValues()).containsEntry("S2", "S22");
+				} else {
+					assertThat(write.machine()).isEqualTo("child");
+					assertThat(write.phase()).isEqualTo("initial");
+					assertThat(write.activeConfiguration()).containsExactly("S31");
+				}
 			});
+			var subsequentChildWrites = subsequentWrites.stream()
+					.filter(write -> "child".equals(write.machine())).toList();
 
 			// 3. Final independent fresh read must match the last successful write for key "order"
 			// (isolated #15 replay additionally checks S31 and S2 -> S22).
@@ -188,18 +197,10 @@ class HistoryWriteTests {
 			assertThat(latest.getState()).isEqualTo(lastOrderWrite.outgoingPosition());
 			assertThat(latest.getHistoryStates()).isEqualTo(lastOrderWrite.rememberedValues());
 
+			// Without H3 nothing prevents the final leaf from reaching the store.
+			// Losing S2 -> S22 in that save stays isolated in the #15 replay.
 			if (!declareHistory) {
-				boolean childWroteS31 = subsequentChildWrites.stream().anyMatch(write ->
-						"initial".equals(write.phase())
-						&& "child".equals(write.machine())
-						&& "order".equals(write.key())
-						&& List.of("S31").equals(write.activeConfiguration())
-						&& "S31".equals(write.outgoingPosition()));
-				boolean consolidatedCompleteS31 = "S31".equals(latest.getState())
-						&& "S22".equals(latest.getHistoryStates().get("S2"));
-				assertThat(childWroteS31 || consolidatedCompleteS31)
-						.as("no-H3 variant must record initial child order/S31 write or consolidated final S31 with S2->S22")
-						.isTrue();
+				assertThat(latest.getState()).isEqualTo("S31");
 			}
 
 			reporter.publishEntry("rootSwitchWrite", rootSwitchWrite.toString());

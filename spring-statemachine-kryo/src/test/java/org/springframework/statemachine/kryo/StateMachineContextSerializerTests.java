@@ -63,9 +63,13 @@ public class StateMachineContextSerializerTests {
 				new HashMap<>(Map.of("h2", "v2")),
 				new DefaultExtendedState(new HashMap<>(Map.of("k2", "val2"))),
 				new HashMap<>(Map.of("H2", "S22")), "child-id-2");
+		// Default extended state is backed by an observable map, unlike the populated children.
+		StateMachineContext<String, String> child3 = new DefaultStateMachineContext<>(new ArrayList<>(), "child3",
+				"event3", new HashMap<>(), new DefaultExtendedState());
 		List<StateMachineContext<String, String>> childs = new ArrayList<>();
 		childs.add(child1);
 		childs.add(child2);
+		childs.add(child3);
 		StateMachineContext<String, String> root = new DefaultStateMachineContext<>(
 				new ArrayList<>(List.of("root-ref")), childs, "root", "root-event",
 				new HashMap<>(Map.of("rootHeader", "rootValue")),
@@ -91,7 +95,7 @@ public class StateMachineContextSerializerTests {
 		assertThat(decoded.getExtendedState().getVariables()).containsExactlyEntriesOf(Map.of("rootKey", "rootVar"));
 		assertThat(decoded.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22"));
 		assertThat(decoded.getChildReferences()).containsExactly("root-ref");
-		assertThat(decoded.getChilds()).hasSize(2);
+		assertThat(decoded.getChilds()).hasSize(3);
 		assertThat(decoded.getChilds().get(0)).isNotEqualTo(decoded.getChilds().get(1));
 
 		assertThat(decoded.getChilds().get(0)).satisfies(c -> {
@@ -112,6 +116,12 @@ public class StateMachineContextSerializerTests {
 			assertThat(c.getExtendedState().getVariables()).containsExactlyEntriesOf(Map.of("k2", "val2"));
 			assertThat(c.getHistoryStates()).containsExactlyEntriesOf(Map.of("H2", "S22"));
 			assertThat(c.getChildReferences()).containsExactly("ref-2");
+			assertThat(c.getChilds()).isEmpty();
+		});
+		assertThat(decoded.getChilds().get(2)).satisfies(c -> {
+			assertThat(c.getState()).isEqualTo("child3");
+			assertThat(c.getEventHeaders()).isEmpty();
+			assertThat(c.getExtendedState().getVariables()).isEmpty();
 			assertThat(c.getChilds()).isEmpty();
 		});
 	}
@@ -155,6 +165,30 @@ public class StateMachineContextSerializerTests {
 		assertThat(rootTo.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22"));
 		assertThat(rootTo.getChilds()).isEmpty();
 		assertThat(rootTo.getChildReferences()).isEmpty();
+	}
+
+	@SuppressWarnings("unchecked")
+	@Test
+	public void testEmptyContextFromInitialVersionToCurrent() {
+		// Original PR #722 input: childless V1 root with empty, non-null headers and
+		// default extended state. An empty map must not decode as null.
+		Kryo kryoFrom = new Kryo();
+		kryoFrom.addDefaultSerializer(StateMachineContext.class, new StateMachineContextSerializerV1<>());
+		StateMachineContext<String, String> rootFrom = new DefaultStateMachineContext<>("root", "event2",
+				new HashMap<>(), new DefaultExtendedState());
+
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		Output output = new Output(out);
+		kryoFrom.writeClassAndObject(output, rootFrom);
+		output.flush();
+
+		Kryo kryoTo = new Kryo();
+		kryoTo.addDefaultSerializer(StateMachineContext.class, new StateMachineContextSerializer<>());
+		StateMachineContext<String, String> rootTo = (StateMachineContext<String, String>) kryoTo
+				.readClassAndObject(new Input(new ByteArrayInputStream(out.toByteArray())));
+		assertThat(rootTo).isEqualTo(rootFrom);
+		assertThat(rootTo.getEventHeaders()).isNotNull().isEmpty();
+		assertThat(rootTo.getExtendedState().getVariables()).isNotNull().isEmpty();
 	}
 
 	@SuppressWarnings("unchecked")

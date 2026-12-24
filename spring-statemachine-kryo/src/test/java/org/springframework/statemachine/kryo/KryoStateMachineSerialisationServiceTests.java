@@ -47,9 +47,13 @@ public class KryoStateMachineSerialisationServiceTests {
 				new HashMap<>(Map.of("h2", "v2")),
 				new DefaultExtendedState(new HashMap<>(Map.of("k2", "val2"))),
 				new HashMap<>(Map.of("H2", "S22")), "child-id-2");
+		// Default extended state is backed by an observable map, unlike the populated children.
+		StateMachineContext<String, String> child3 = new DefaultStateMachineContext<>("child3", null, null,
+				new DefaultExtendedState());
 		List<StateMachineContext<String, String>> childs = new ArrayList<>();
 		childs.add(child1);
 		childs.add(child2);
+		childs.add(child3);
 		StateMachineContext<String, String> root = new DefaultStateMachineContext<>(
 				new ArrayList<>(List.of("root-ref")), childs, "root", "root-event",
 				new HashMap<>(Map.of("rootHeader", "rootValue")),
@@ -70,7 +74,7 @@ public class KryoStateMachineSerialisationServiceTests {
 		assertThat(context.getExtendedState().getVariables()).containsExactlyEntriesOf(Map.of("rootKey", "rootVar"));
 		assertThat(context.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22"));
 		assertThat(context.getChildReferences()).containsExactly("root-ref");
-		assertThat(context.getChilds()).hasSize(2);
+		assertThat(context.getChilds()).hasSize(3);
 		assertThat(context.getChilds().get(0)).isNotEqualTo(context.getChilds().get(1));
 
 		assertThat(context.getChilds().get(0)).satisfies(c -> {
@@ -91,6 +95,11 @@ public class KryoStateMachineSerialisationServiceTests {
 			assertThat(c.getExtendedState().getVariables()).containsExactlyEntriesOf(Map.of("k2", "val2"));
 			assertThat(c.getHistoryStates()).containsExactlyEntriesOf(Map.of("H2", "S22"));
 			assertThat(c.getChildReferences()).containsExactly("ref-2");
+			assertThat(c.getChilds()).isEmpty();
+		});
+		assertThat(context.getChilds().get(2)).satisfies(c -> {
+			assertThat(c.getState()).isEqualTo("child3");
+			assertThat(c.getExtendedState().getVariables()).isEmpty();
 			assertThat(c.getChilds()).isEmpty();
 		});
 	}
