@@ -174,7 +174,9 @@ class ReviewedManifestTests(unittest.TestCase):
             spec = stores[store]
             self.assertEqual(spec["class"], expected_class)
             self.assertEqual(spec["reportDir"], expected_report_dir)
-            effective_cases = set(shared_cases) | set(spec.get("cases", []))
+            effective_cases = {
+                case.removesuffix("()") for case in shared_cases + spec.get("cases", [])
+            }
             for case in MANDATORY_CASES:
                 self.assertIn(case, effective_cases)
 
@@ -869,6 +871,21 @@ class VerifyRequiredCasesCommandTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, msg=result.stdout + result.stderr)
             self.assertRegex(result.stdout, r"PASS\s+end-smoke\s+testEndSmoke\b")
             self.assertRegex(result.stdout, r"SKIPPED\s+timer-smoke\s+testTimerSmoke\b")
+
+    def test_manifest_accepts_gradle_style_case_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = datetime.now(timezone.utc)
+            for spec in FIXTURE_MANIFEST_DATA["stores"].values():
+                write_store_report(
+                    root, spec, [(f"{c}()", "pass", "") for c in MANDATORY_CASES], format_utc(now)
+                )
+            manifest = write_fixture_manifest(
+                root, {**FIXTURE_MANIFEST_DATA, "cases": [f"{c}()" for c in MANDATORY_CASES]}
+            )
+            result = run_verifier(root, manifest=manifest)
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            self.assertIn("8 passed", result.stdout)
 
     def test_store_without_required_cases_is_rejected(self) -> None:
         for jpa_cases in ({}, {"cases": []}):
