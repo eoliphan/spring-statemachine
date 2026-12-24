@@ -33,7 +33,29 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - run: ./gradlew build --no-parallel
+      - name: Test required persistence cases verifier
+        run: python3 -B -m unittest discover -s ci -v
+      - name: Record run start
+        id: run_start
+        run: >-
+          python3 -c 'from datetime import datetime, timezone;
+          print("started_at=" + datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")'
+          >> "$GITHUB_OUTPUT"
+      - name: Build and test
+        id: build
+        run: >-
+          ./gradlew --no-parallel --no-build-cache --continue build
+          :spring-statemachine-data-common:test --rerun
+          :spring-statemachine-data-common:spring-statemachine-data-jpa:test --rerun
+          :spring-statemachine-data-common:spring-statemachine-data-redis:test --rerun
+          :spring-statemachine-data-common:spring-statemachine-data-mongodb:test --rerun
+      - name: Verify required persistence contract cases
+        if: ${{ !cancelled() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') }}
+        run: >-
+          python3 ci/verify-required-cases.py
+          --required ci/required-persistence-cases.json
+          --reports-dir .
+          --not-before "${{ steps.run_start.outputs.started_at }}"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
