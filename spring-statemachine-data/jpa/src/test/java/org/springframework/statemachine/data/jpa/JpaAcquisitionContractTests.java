@@ -60,4 +60,11 @@ class JpaAcquisitionContractTests extends AcquisitionContract {
 				.map(e -> "state_machine.machine_id=" + e.getMachineId() + "(state=" + e.getState() + ")")
 				.toList();
 	}
+
+	@Override
+	protected boolean honorsDistinctContextKey() {
+		// JpaRepositoryStateMachinePersist.build ignores contextObj and keys by context.getId();
+		// strict distinct-key isolation for JPA is verified in isolated Replay 6 (#54).
+		return false;
+	}
 }

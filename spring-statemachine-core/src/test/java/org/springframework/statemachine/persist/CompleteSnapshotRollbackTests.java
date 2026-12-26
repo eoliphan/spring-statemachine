@@ -46,11 +46,12 @@ import reactor.core.publisher.Mono;
  * Every fixture declares its snapshot scope and logical machine explicitly rather than
  * inferring scope from an empty history map. History is observed solely by entering
  * through history states and comparing active leaves, inactive grandchildren, history
- * re-entry, the next event and entry action counts.
+ * re-entry, the next event and entry action counts. Separate identically seeded
+ * pre-rollback controls prove that later history was actually remembered before rollback.
  * <p>
- * Ordinary tests stay green without asserting leaked history on reused machines as
- * expected behavior. See {@code docs/complete-snapshot-rollback-replays.md} for bounded
- * failing replays of each confirmed discrepancy.
+ * Ordinary tests stay green without asserting leaked history or extra initial-substate
+ * entry actions as expected behavior. See {@code docs/complete-snapshot-rollback-replays.md}
+ * for grouped failing replays of each confirmed discrepancy.
  */
 class CompleteSnapshotRollbackTests {
 
@@ -69,7 +70,7 @@ class CompleteSnapshotRollbackTests {
 	}
 
 	private record ProbeResult(List<String> activeAfterRestore, Map<String, Integer> restoreActionCounts,
-			List<ResultType> reenterResults, List<String> activeAfterReenter,
+			Object orderPayloadAfterRestore, List<ResultType> reenterResults, List<String> activeAfterReenter,
 			Map<String, Integer> reenterActionCounts, List<ResultType> nextEventResults,
 			List<String> activeAfterNextEvent, Map<String, Integer> nextEventActionCounts) {
 	}
@@ -151,6 +152,7 @@ class CompleteSnapshotRollbackTests {
 				.and().withExternal().source("S232").target("S22").event("selectS22")
 				.and().withExternal().source("S2").target("S3").event("leave")
 				.and().withExternal().source("S2").target("S1").event("returnS1")
+				.and().withExternal().source("S3").target("S1").event("backToS1")
 				.and().withExternal().source("S1").target("H2").event("reenterH2")
 				.and().withExternal().source("S21").target("H23").event("reenterH23")
 				.and().withExternal().source("S2A").target("H23").event("reenterH23")
@@ -188,6 +190,7 @@ class CompleteSnapshotRollbackTests {
 				.withHistory().source("H2").target("S2_DEFAULT")
 				.and().withExternal().source("S1").target("S22").event("selectS22")
 				.and().withExternal().source("S2").target("S3").event("leave")
+				.and().withExternal().source("S3").target("S1").event("backToS1")
 				.and().withExternal().source("S1").target("H2").event("reenterH2")
 				.and().withExternal().source("S2_DEFAULT").target("S2_DEFAULT_DONE").event("advance")
 				.and().withExternal().source("S22").target("S22_DONE").event("advance");
@@ -222,6 +225,7 @@ class CompleteSnapshotRollbackTests {
 		builder.configureTransitions()
 				.withExternal().source("S1").target("S232").event("enterBranch")
 				.and().withExternal().source("S2").target("S3").event("leave")
+				.and().withExternal().source("S3").target("S1").event("backToS1")
 				.and().withExternal().source("S1").target("H2").event("reenterH2")
 				.and().withExternal().source("S21").target("S21_DONE").event("advance")
 				.and().withExternal().source("S232").target("S232_DONE").event("advance");
@@ -241,12 +245,55 @@ class CompleteSnapshotRollbackTests {
 		return List.copyOf(machine.getState().getIds());
 	}
 
+	private static void seedShallowAndGrandchildLaterHistory(MachineHarness harness, String logicalMachine) {
+		harness.machine.startReactively().block();
+		harness.machine.getExtendedState().getVariables().put(ORDER_PAYLOAD_KEY, logicalMachine);
+		assertThat(send(harness.machine, "enterBranch")).contains(ResultType.ACCEPTED);
+		assertThat(activeIds(harness.machine)).containsExactlyInAnyOrder("S2", "S23", "S232");
+		assertThat(send(harness.machine, "selectS22")).contains(ResultType.ACCEPTED);
+		assertThat(activeIds(harness.machine)).containsExactlyInAnyOrder("S2", "S22");
+		assertThat(send(harness.machine, "leave")).contains(ResultType.ACCEPTED);
+		assertThat(activeIds(harness.machine)).containsExactly("S3");
+	}
+
+	private static void seedDefaultLaterHistory(MachineHarness harness, String logicalMachine) {
+		harness.machine.startReactively().block();
+		harness.machine.getExtendedState().getVariables().put(ORDER_PAYLOAD_KEY, logicalMachine);
+		assertThat(send(harness.machine, "selectS22")).contains(ResultType.ACCEPTED);
+		assertThat(activeIds(harness.machine)).containsExactlyInAnyOrder("S2", "S22");
+		assertThat(send(harness.machine, "leave")).contains(ResultType.ACCEPTED);
+		assertThat(activeIds(harness.machine)).containsExactly("S3");
+	}
+
+	private static void seedDeepLaterHistory(MachineHarness harness, String logicalMachine) {
+		harness.machine.startReactively().block();
+		harness.machine.getExtendedState().getVariables().put(ORDER_PAYLOAD_KEY, logicalMachine);
+		assertThat(send(harness.machine, "enterBranch")).contains(ResultType.ACCEPTED);
+		assertThat(activeIds(harness.machine)).containsExactlyInAnyOrder("S2", "S23", "S232");
+		assertThat(send(harness.machine, "leave")).contains(ResultType.ACCEPTED);
+		assertThat(activeIds(harness.machine)).containsExactly("S3");
+	}
+
+	private static void assertSupportedReusedProbe(ProbeResult probe, String expectedOrderId) {
+		assertThat(probe.activeAfterRestore()).containsExactly("S1");
+		assertThat(probe.restoreActionCounts()).isEmpty();
+		assertThat(probe.orderPayloadAfterRestore()).isEqualTo(expectedOrderId);
+		assertThat(probe.reenterResults()).contains(ResultType.ACCEPTED);
+		assertThat(probe.nextEventResults()).contains(ResultType.ACCEPTED);
+		assertThat(probe.nextEventActionCounts()).hasSize(1);
+		assertThat(probe.nextEventActionCounts().values()).containsExactly(1);
+		String doneLeaf = probe.nextEventActionCounts().keySet().iterator().next();
+		assertThat(doneLeaf).endsWith("_DONE");
+		assertThat(probe.activeAfterNextEvent()).contains(doneLeaf);
+	}
+
 	private ProbeResult restoreAndProbe(StateMachinePersister<String, String, String> persister,
 			MachineHarness harness, String storageKey, String reenterEvent, String nextEvent) throws Exception {
 		harness.resetActions();
 		persister.restore(harness.machine, storageKey);
 		var activeAfterRestore = activeIds(harness.machine);
 		var restoreActions = harness.snapshotActionCounts();
+		var orderPayload = harness.machine.getExtendedState().getVariables().get(ORDER_PAYLOAD_KEY);
 
 		harness.resetActions();
 		var reenterResults = send(harness.machine, reenterEvent);
@@ -258,7 +305,7 @@ class CompleteSnapshotRollbackTests {
 		var activeAfterNext = activeIds(harness.machine);
 		var nextActions = harness.snapshotActionCounts();
 
-		return new ProbeResult(activeAfterRestore, restoreActions, reenterResults, activeAfterReenter,
+		return new ProbeResult(activeAfterRestore, restoreActions, orderPayload, reenterResults, activeAfterReenter,
 				reenterActions, nextResults, activeAfterNext, nextActions);
 	}
 
@@ -268,10 +315,11 @@ class CompleteSnapshotRollbackTests {
 		persister.restore(harness.machine, storageKey);
 		var activeAfterRestore = activeIds(harness.machine);
 		var restoreActions = harness.snapshotActionCounts();
+		var orderPayload = harness.machine.getExtendedState().getVariables().get(ORDER_PAYLOAD_KEY);
 
 		// Enter S2 via H2 first, then enter inactive nested branch S23 via its own history H23.
 		harness.resetActions();
-		send(harness.machine, "reenterH2");
+		assertThat(send(harness.machine, "reenterH2")).contains(ResultType.ACCEPTED);
 		harness.resetActions();
 		var reenterResults = send(harness.machine, "reenterH23");
 		var activeAfterReenter = activeIds(harness.machine);
@@ -282,7 +330,7 @@ class CompleteSnapshotRollbackTests {
 		var activeAfterNext = activeIds(harness.machine);
 		var nextActions = harness.snapshotActionCounts();
 
-		return new ProbeResult(activeAfterRestore, restoreActions, reenterResults, activeAfterReenter,
+		return new ProbeResult(activeAfterRestore, restoreActions, orderPayload, reenterResults, activeAfterReenter,
 				reenterActions, nextResults, activeAfterNext, nextActions);
 	}
 
@@ -295,6 +343,8 @@ class CompleteSnapshotRollbackTests {
 
 		// Capture older complete snapshot before any history is set.
 		var origin = buildShallowWithInactiveBranch();
+		var preRollbackControlH2 = buildShallowWithInactiveBranch();
+		var preRollbackControlH23 = buildShallowWithInactiveBranch();
 		var freshForH2 = buildShallowWithInactiveBranch();
 		var reusedForH2 = buildShallowWithInactiveBranch();
 		var freshForGrandchild = buildShallowWithInactiveBranch();
@@ -312,17 +362,26 @@ class CompleteSnapshotRollbackTests {
 			assertThat(saved.getExtendedState().getVariables())
 					.containsEntry(ORDER_PAYLOAD_KEY, fixture.logicalMachine());
 
-			// Populate H2 -> S22 and inactive nested branch H23 -> S232 on both reused machines.
-			for (var reused : List.of(reusedForH2, reusedForGrandchild)) {
-				reused.machine.startReactively().block();
-				reused.machine.getExtendedState().getVariables().put(ORDER_PAYLOAD_KEY, fixture.logicalMachine());
-				assertThat(send(reused.machine, "enterBranch")).contains(ResultType.ACCEPTED);
-				assertThat(activeIds(reused.machine)).containsExactlyInAnyOrder("S2", "S23", "S232");
-				assertThat(send(reused.machine, "selectS22")).contains(ResultType.ACCEPTED);
-				assertThat(activeIds(reused.machine)).containsExactlyInAnyOrder("S2", "S22");
-				assertThat(send(reused.machine, "leave")).contains(ResultType.ACCEPTED);
-				assertThat(activeIds(reused.machine)).containsExactly("S3");
-			}
+			// Prove behaviorally on independent identically seeded pre-rollback controls that H2 remembers S22
+			// and inactive nested branch H23 remembers S232 prior to rollback.
+			seedShallowAndGrandchildLaterHistory(preRollbackControlH2, fixture.logicalMachine());
+			assertThat(send(preRollbackControlH2.machine, "backToS1")).contains(ResultType.ACCEPTED);
+			assertThat(send(preRollbackControlH2.machine, "reenterH2")).contains(ResultType.ACCEPTED);
+			assertThat(activeIds(preRollbackControlH2.machine)).containsExactlyInAnyOrder("S2", "S22");
+			assertThat(send(preRollbackControlH2.machine, "advance")).contains(ResultType.ACCEPTED);
+			assertThat(activeIds(preRollbackControlH2.machine)).containsExactlyInAnyOrder("S2", "S22_DONE");
+
+			seedShallowAndGrandchildLaterHistory(preRollbackControlH23, fixture.logicalMachine());
+			assertThat(send(preRollbackControlH23.machine, "backToS1")).contains(ResultType.ACCEPTED);
+			assertThat(send(preRollbackControlH23.machine, "reenterH2")).contains(ResultType.ACCEPTED);
+			assertThat(send(preRollbackControlH23.machine, "reenterH23")).contains(ResultType.ACCEPTED);
+			assertThat(activeIds(preRollbackControlH23.machine)).containsExactlyInAnyOrder("S2", "S23", "S232");
+			assertThat(send(preRollbackControlH23.machine, "advanceBranch")).contains(ResultType.ACCEPTED);
+			assertThat(activeIds(preRollbackControlH23.machine)).containsExactlyInAnyOrder("S2", "S23", "S232_DONE");
+
+			// Populate H2 -> S22 and inactive nested branch H23 -> S232 on both reused machines identically.
+			seedShallowAndGrandchildLaterHistory(reusedForH2, fixture.logicalMachine());
+			seedShallowAndGrandchildLaterHistory(reusedForGrandchild, fixture.logicalMachine());
 
 			// Probe 1: direct composite history H2 on fresh vs reused.
 			var freshH2 = restoreAndProbe(persister, freshForH2, fixture.storageKey(), "reenterH2", "advance");
@@ -348,6 +407,7 @@ class CompleteSnapshotRollbackTests {
 			// Contract assertions for fresh machine (unset H2 -> normal entry S2/S21; unset H23 -> S2/S23/S231).
 			assertThat(freshH2.activeAfterRestore()).containsExactly("S1");
 			assertThat(freshH2.restoreActionCounts()).isEmpty();
+			assertThat(freshH2.orderPayloadAfterRestore()).isEqualTo(fixture.logicalMachine());
 			assertThat(freshH2.reenterResults()).contains(ResultType.ACCEPTED);
 			assertThat(freshH2.activeAfterReenter()).containsExactlyInAnyOrder("S2", "S21");
 			assertThat(freshH2.reenterActionCounts()).isEqualTo(Map.of("S2", 1, "S21", 1));
@@ -357,6 +417,7 @@ class CompleteSnapshotRollbackTests {
 
 			assertThat(freshH23.activeAfterRestore()).containsExactly("S1");
 			assertThat(freshH23.restoreActionCounts()).isEmpty();
+			assertThat(freshH23.orderPayloadAfterRestore()).isEqualTo(fixture.logicalMachine());
 			assertThat(freshH23.reenterResults()).contains(ResultType.ACCEPTED);
 			assertThat(freshH23.activeAfterReenter()).containsExactlyInAnyOrder("S2", "S23", "S231");
 			assertThat(freshH23.reenterActionCounts()).isEqualTo(Map.of("S23", 1, "S231", 1));
@@ -364,16 +425,13 @@ class CompleteSnapshotRollbackTests {
 			assertThat(freshH23.activeAfterNextEvent()).containsExactlyInAnyOrder("S2", "S23", "S231_DONE");
 			assertThat(freshH23.nextEventActionCounts()).isEqualTo(Map.of("S231_DONE", 1));
 
-			// Restore-time invariants on reused machines (do not assert retained S22/S232 as expected;
-			// strict reused == fresh checks live in the isolated #54 replay).
-			assertThat(reusedH2.activeAfterRestore()).containsExactly("S1");
-			assertThat(reusedH2.restoreActionCounts()).isEmpty();
-			assertThat(reusedForH2.machine.getExtendedState().getVariables())
-					.containsEntry(ORDER_PAYLOAD_KEY, fixture.logicalMachine());
-			assertThat(reusedH23.activeAfterRestore()).containsExactly("S1");
-			assertThat(reusedH23.restoreActionCounts()).isEmpty();
+			// Restore-time and event-acceptance invariants on reused machines (never assert retained S22/S232
+			// as expected; grouped reused == fresh checks live in the isolated #54 replay).
+			assertSupportedReusedProbe(reusedH2, fixture.logicalMachine());
+			assertSupportedReusedProbe(reusedH23, fixture.logicalMachine());
 		} finally {
-			for (var h : List.of(origin, freshForH2, reusedForH2, freshForGrandchild, reusedForGrandchild)) {
+			for (var h : List.of(origin, preRollbackControlH2, preRollbackControlH23,
+					freshForH2, reusedForH2, freshForGrandchild, reusedForGrandchild)) {
 				h.machine.stopReactively().block();
 			}
 		}
@@ -387,6 +445,7 @@ class CompleteSnapshotRollbackTests {
 		var persister = new DefaultStateMachinePersister<>(store);
 
 		var origin = buildDefaultHistoryModel();
+		var preRollbackControl = buildDefaultHistoryModel();
 		var fresh = buildDefaultHistoryModel();
 		var reused = buildDefaultHistoryModel();
 		try {
@@ -394,12 +453,15 @@ class CompleteSnapshotRollbackTests {
 			origin.machine.getExtendedState().getVariables().put(ORDER_PAYLOAD_KEY, fixture.logicalMachine());
 			persister.persist(origin.machine, fixture.storageKey());
 
-			reused.machine.startReactively().block();
-			reused.machine.getExtendedState().getVariables().put(ORDER_PAYLOAD_KEY, fixture.logicalMachine());
-			assertThat(send(reused.machine, "selectS22")).contains(ResultType.ACCEPTED);
-			assertThat(activeIds(reused.machine)).containsExactlyInAnyOrder("S2", "S22");
-			assertThat(send(reused.machine, "leave")).contains(ResultType.ACCEPTED);
-			assertThat(activeIds(reused.machine)).containsExactly("S3");
+			// Prove behaviorally on an identically seeded control that H2 remembers S22 before rollback.
+			seedDefaultLaterHistory(preRollbackControl, fixture.logicalMachine());
+			assertThat(send(preRollbackControl.machine, "backToS1")).contains(ResultType.ACCEPTED);
+			assertThat(send(preRollbackControl.machine, "reenterH2")).contains(ResultType.ACCEPTED);
+			assertThat(activeIds(preRollbackControl.machine)).containsExactlyInAnyOrder("S2", "S22");
+			assertThat(send(preRollbackControl.machine, "advance")).contains(ResultType.ACCEPTED);
+			assertThat(activeIds(preRollbackControl.machine)).containsExactlyInAnyOrder("S2", "S22_DONE");
+
+			seedDefaultLaterHistory(reused, fixture.logicalMachine());
 
 			var freshProbe = restoreAndProbe(persister, fresh, fixture.storageKey(), "reenterH2", "advance");
 			var reusedProbe = restoreAndProbe(persister, reused, fixture.storageKey(), "reenterH2", "advance");
@@ -414,14 +476,19 @@ class CompleteSnapshotRollbackTests {
 
 			assertThat(freshProbe.activeAfterRestore()).containsExactly("S1");
 			assertThat(freshProbe.restoreActionCounts()).isEmpty();
+			assertThat(freshProbe.orderPayloadAfterRestore()).isEqualTo(fixture.logicalMachine());
+			assertThat(freshProbe.reenterResults()).contains(ResultType.ACCEPTED);
 			assertThat(freshProbe.activeAfterReenter()).containsExactlyInAnyOrder("S2", "S2_DEFAULT");
+			// Selected path entries S2 and S2_DEFAULT must each fire once; exact selected-path exclusion
+			// of extra S21=1 lives in the isolated #54 replay.
+			assertThat(freshProbe.reenterActionCounts()).containsEntry("S2", 1).containsEntry("S2_DEFAULT", 1);
+			assertThat(freshProbe.nextEventResults()).contains(ResultType.ACCEPTED);
 			assertThat(freshProbe.activeAfterNextEvent()).containsExactlyInAnyOrder("S2", "S2_DEFAULT_DONE");
 			assertThat(freshProbe.nextEventActionCounts()).isEqualTo(Map.of("S2_DEFAULT_DONE", 1));
 
-			assertThat(reusedProbe.activeAfterRestore()).containsExactly("S1");
-			assertThat(reusedProbe.restoreActionCounts()).isEmpty();
+			assertSupportedReusedProbe(reusedProbe, fixture.logicalMachine());
 		} finally {
-			for (var h : List.of(origin, fresh, reused)) {
+			for (var h : List.of(origin, preRollbackControl, fresh, reused)) {
 				h.machine.stopReactively().block();
 			}
 		}
@@ -435,6 +502,7 @@ class CompleteSnapshotRollbackTests {
 		var persister = new DefaultStateMachinePersister<>(store);
 
 		var origin = buildDeepHistoryModel();
+		var preRollbackControl = buildDeepHistoryModel();
 		var fresh = buildDeepHistoryModel();
 		var reused = buildDeepHistoryModel();
 		try {
@@ -442,12 +510,15 @@ class CompleteSnapshotRollbackTests {
 			origin.machine.getExtendedState().getVariables().put(ORDER_PAYLOAD_KEY, fixture.logicalMachine());
 			persister.persist(origin.machine, fixture.storageKey());
 
-			reused.machine.startReactively().block();
-			reused.machine.getExtendedState().getVariables().put(ORDER_PAYLOAD_KEY, fixture.logicalMachine());
-			assertThat(send(reused.machine, "enterBranch")).contains(ResultType.ACCEPTED);
-			assertThat(activeIds(reused.machine)).containsExactlyInAnyOrder("S2", "S23", "S232");
-			assertThat(send(reused.machine, "leave")).contains(ResultType.ACCEPTED);
-			assertThat(activeIds(reused.machine)).containsExactly("S3");
+			// Prove behaviorally on an identically seeded control that deep H2 remembers S232 before rollback.
+			seedDeepLaterHistory(preRollbackControl, fixture.logicalMachine());
+			assertThat(send(preRollbackControl.machine, "backToS1")).contains(ResultType.ACCEPTED);
+			assertThat(send(preRollbackControl.machine, "reenterH2")).contains(ResultType.ACCEPTED);
+			assertThat(activeIds(preRollbackControl.machine)).containsExactlyInAnyOrder("S2", "S23", "S232");
+			assertThat(send(preRollbackControl.machine, "advance")).contains(ResultType.ACCEPTED);
+			assertThat(activeIds(preRollbackControl.machine)).containsExactlyInAnyOrder("S2", "S23", "S232_DONE");
+
+			seedDeepLaterHistory(reused, fixture.logicalMachine());
 
 			var freshProbe = restoreAndProbe(persister, fresh, fixture.storageKey(), "reenterH2", "advance");
 			var reusedProbe = restoreAndProbe(persister, reused, fixture.storageKey(), "reenterH2", "advance");
@@ -462,15 +533,17 @@ class CompleteSnapshotRollbackTests {
 
 			assertThat(freshProbe.activeAfterRestore()).containsExactly("S1");
 			assertThat(freshProbe.restoreActionCounts()).isEmpty();
+			assertThat(freshProbe.orderPayloadAfterRestore()).isEqualTo(fixture.logicalMachine());
+			assertThat(freshProbe.reenterResults()).contains(ResultType.ACCEPTED);
 			assertThat(freshProbe.activeAfterReenter()).containsExactlyInAnyOrder("S2", "S21");
 			assertThat(freshProbe.reenterActionCounts()).isEqualTo(Map.of("S2", 1, "S21", 1));
+			assertThat(freshProbe.nextEventResults()).contains(ResultType.ACCEPTED);
 			assertThat(freshProbe.activeAfterNextEvent()).containsExactlyInAnyOrder("S2", "S21_DONE");
 			assertThat(freshProbe.nextEventActionCounts()).isEqualTo(Map.of("S21_DONE", 1));
 
-			assertThat(reusedProbe.activeAfterRestore()).containsExactly("S1");
-			assertThat(reusedProbe.restoreActionCounts()).isEmpty();
+			assertSupportedReusedProbe(reusedProbe, fixture.logicalMachine());
 		} finally {
-			for (var h : List.of(origin, fresh, reused)) {
+			for (var h : List.of(origin, preRollbackControl, fresh, reused)) {
 				h.machine.stopReactively().block();
 			}
 		}
@@ -485,6 +558,8 @@ class CompleteSnapshotRollbackTests {
 		var persister = new DefaultStateMachinePersister<>(store);
 
 		var origin = buildShallowWithInactiveBranch();
+		var preRollbackControlH2 = buildShallowWithInactiveBranch();
+		var preRollbackControlH23 = buildShallowWithInactiveBranch();
 		var freshH2 = buildShallowWithInactiveBranch();
 		var reusedH2 = buildShallowWithInactiveBranch();
 		var freshH23 = buildShallowWithInactiveBranch();
@@ -502,17 +577,27 @@ class CompleteSnapshotRollbackTests {
 			assertThat(saved).isNotNull();
 			assertThat(saved.getState()).isEqualTo("S1");
 			assertThat(saved.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S2A"));
+			assertThat(saved.getExtendedState().getVariables())
+					.containsEntry(ORDER_PAYLOAD_KEY, fixture.logicalMachine());
 
-			for (var reused : List.of(reusedH2, reusedH23)) {
-				reused.machine.startReactively().block();
-				reused.machine.getExtendedState().getVariables().put(ORDER_PAYLOAD_KEY, fixture.logicalMachine());
-				assertThat(send(reused.machine, "enterBranch")).contains(ResultType.ACCEPTED);
-				assertThat(activeIds(reused.machine)).containsExactlyInAnyOrder("S2", "S23", "S232");
-				assertThat(send(reused.machine, "selectS22")).contains(ResultType.ACCEPTED);
-				assertThat(activeIds(reused.machine)).containsExactlyInAnyOrder("S2", "S22");
-				assertThat(send(reused.machine, "leave")).contains(ResultType.ACCEPTED);
-				assertThat(activeIds(reused.machine)).containsExactly("S3");
-			}
+			// Prove behaviorally on identically seeded controls that later H2=S22 and H23=S232 are remembered.
+			seedShallowAndGrandchildLaterHistory(preRollbackControlH2, fixture.logicalMachine());
+			assertThat(send(preRollbackControlH2.machine, "backToS1")).contains(ResultType.ACCEPTED);
+			assertThat(send(preRollbackControlH2.machine, "reenterH2")).contains(ResultType.ACCEPTED);
+			assertThat(activeIds(preRollbackControlH2.machine)).containsExactlyInAnyOrder("S2", "S22");
+			assertThat(send(preRollbackControlH2.machine, "advance")).contains(ResultType.ACCEPTED);
+			assertThat(activeIds(preRollbackControlH2.machine)).containsExactlyInAnyOrder("S2", "S22_DONE");
+
+			seedShallowAndGrandchildLaterHistory(preRollbackControlH23, fixture.logicalMachine());
+			assertThat(send(preRollbackControlH23.machine, "backToS1")).contains(ResultType.ACCEPTED);
+			assertThat(send(preRollbackControlH23.machine, "reenterH2")).contains(ResultType.ACCEPTED);
+			assertThat(send(preRollbackControlH23.machine, "reenterH23")).contains(ResultType.ACCEPTED);
+			assertThat(activeIds(preRollbackControlH23.machine)).containsExactlyInAnyOrder("S2", "S23", "S232");
+			assertThat(send(preRollbackControlH23.machine, "advanceBranch")).contains(ResultType.ACCEPTED);
+			assertThat(activeIds(preRollbackControlH23.machine)).containsExactlyInAnyOrder("S2", "S23", "S232_DONE");
+
+			seedShallowAndGrandchildLaterHistory(reusedH2, fixture.logicalMachine());
+			seedShallowAndGrandchildLaterHistory(reusedH23, fixture.logicalMachine());
 
 			var freshH2Probe = restoreAndProbe(persister, freshH2, fixture.storageKey(), "reenterH2", "advance");
 			var reusedH2Probe = restoreAndProbe(persister, reusedH2, fixture.storageKey(), "reenterH2", "advance");
@@ -531,21 +616,44 @@ class CompleteSnapshotRollbackTests {
 					+ "\n  freshH23Populated=" + freshH23Probe
 					+ "\n  reusedH23Populated=" + reusedH23Probe);
 
-			// Populated direct child history H2=S2A IS replaced on both fresh and reused machines.
+			// Populated direct child history H2=S2A IS replaced on both fresh and reused machines, with
+			// silent restoration and matching re-entry/next-event action counts (exact selected-path exclusion
+			// of extra S21=1 lives in the isolated #54 replay).
 			assertThat(freshH2Probe.activeAfterRestore()).containsExactly("S1");
+			assertThat(freshH2Probe.restoreActionCounts()).isEmpty();
+			assertThat(freshH2Probe.orderPayloadAfterRestore()).isEqualTo(fixture.logicalMachine());
+			assertThat(freshH2Probe.reenterResults()).contains(ResultType.ACCEPTED);
 			assertThat(freshH2Probe.activeAfterReenter()).containsExactlyInAnyOrder("S2", "S2A");
+			assertThat(freshH2Probe.reenterActionCounts()).containsEntry("S2", 1).containsEntry("S2A", 1);
+			assertThat(freshH2Probe.nextEventResults()).contains(ResultType.ACCEPTED);
 			assertThat(freshH2Probe.activeAfterNextEvent()).containsExactlyInAnyOrder("S2", "S2A_DONE");
+			assertThat(freshH2Probe.nextEventActionCounts()).isEqualTo(Map.of("S2A_DONE", 1));
+
 			assertThat(reusedH2Probe.activeAfterRestore()).containsExactly("S1");
+			assertThat(reusedH2Probe.restoreActionCounts()).isEmpty();
+			assertThat(reusedH2Probe.orderPayloadAfterRestore()).isEqualTo(fixture.logicalMachine());
+			assertThat(reusedH2Probe.reenterResults()).contains(ResultType.ACCEPTED);
 			assertThat(reusedH2Probe.activeAfterReenter()).containsExactlyInAnyOrder("S2", "S2A");
+			assertThat(reusedH2Probe.reenterActionCounts()).isEqualTo(freshH2Probe.reenterActionCounts());
+			assertThat(reusedH2Probe.nextEventResults()).contains(ResultType.ACCEPTED);
 			assertThat(reusedH2Probe.activeAfterNextEvent()).containsExactlyInAnyOrder("S2", "S2A_DONE");
 			assertThat(reusedH2Probe.nextEventActionCounts()).isEqualTo(freshH2Probe.nextEventActionCounts());
 
 			// Inactive grandchild H23 is unset in the older snapshot; fresh enters S231.
+			assertThat(freshH23Probe.activeAfterRestore()).containsExactly("S1");
+			assertThat(freshH23Probe.restoreActionCounts()).isEmpty();
+			assertThat(freshH23Probe.orderPayloadAfterRestore()).isEqualTo(fixture.logicalMachine());
+			assertThat(freshH23Probe.reenterResults()).contains(ResultType.ACCEPTED);
 			assertThat(freshH23Probe.activeAfterReenter()).containsExactlyInAnyOrder("S2", "S23", "S231");
+			assertThat(freshH23Probe.reenterActionCounts()).isEqualTo(Map.of("S23", 1, "S231", 1));
+			assertThat(freshH23Probe.nextEventResults()).contains(ResultType.ACCEPTED);
 			assertThat(freshH23Probe.activeAfterNextEvent()).containsExactlyInAnyOrder("S2", "S23", "S231_DONE");
-			assertThat(reusedH23Probe.activeAfterRestore()).containsExactly("S1");
+			assertThat(freshH23Probe.nextEventActionCounts()).isEqualTo(Map.of("S231_DONE", 1));
+
+			assertSupportedReusedProbe(reusedH23Probe, fixture.logicalMachine());
 		} finally {
-			for (var h : List.of(origin, freshH2, reusedH2, freshH23, reusedH23)) {
+			for (var h : List.of(origin, preRollbackControlH2, preRollbackControlH23,
+					freshH2, reusedH2, freshH23, reusedH23)) {
 				h.machine.stopReactively().block();
 			}
 		}
