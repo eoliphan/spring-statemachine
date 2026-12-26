@@ -25,6 +25,8 @@
     "historyTransitionControlInterceptsAndWritesResolvedTarget",
     "failedWriteVetoesOrdinaryTransition",
     "failedWriteOnChoiceTargetLeavesStoreUnchanged",
-    "failedWriteOnHistoryTargetInterceptsAndFailsResolvedWrite"
+    "failedWriteOnHistoryTargetInterceptsAndFailsResolvedWrite",
+    "completeSnapshotRollbackAcrossFreshAcquisitionAndReusedMachine",
+    "rollbackCheckpointUnderSeparateKeyRecordsStoreKeyHandling"
   ]
 }

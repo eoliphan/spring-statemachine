@@ -41,6 +41,7 @@ import org.springframework.statemachine.StateMachineContext;
 import org.springframework.statemachine.StateMachineEventResult.ResultType;
 import org.springframework.statemachine.config.StateMachineBuilder;
 import org.springframework.statemachine.config.configurers.StateConfigurer.History;
+import org.springframework.statemachine.persist.DefaultStateMachinePersister;
 import org.springframework.statemachine.persist.StateMachineRuntimePersister;
 import org.springframework.statemachine.service.DefaultStateMachineService;
 import org.springframework.statemachine.state.State;
@@ -82,6 +83,10 @@ public abstract class AcquisitionContract {
 	protected abstract StateMachineRuntimePersister<String, String, String> openStore();
 
 	protected abstract void closeStore();
+
+	protected List<String> actualStoredKeys() {
+		return List.of();
+	}
 
 	protected final void recordWrite(String key, String state) {
 		String destination = String.valueOf(state);
@@ -674,6 +679,279 @@ public abstract class AcquisitionContract {
 		assertThat(((Lifecycle) restored).isRunning()).isTrue();
 		assertThat(totalCount(attemptedWrites)).isEqualTo(writesBeforeAcquire);
 		assertThat(totalCount(entryEffects)).isEqualTo(entriesBeforeAcquire);
+	}
+
+	private DefaultStateMachineService<String, String> rollbackService() throws Exception {
+		return serviceFor(builder -> {
+			builder.configureStates()
+					.withStates()
+						.initial("S1")
+						.stateEntry("S1", context -> recordEntry("S1"))
+						.stateEntry("S2", context -> recordEntry("S2"))
+						.stateEntry("S3", context -> recordEntry("S3"))
+					.and().withStates()
+						.parent("S2")
+						.initial("S21")
+						.stateEntry("S21", context -> recordEntry("S21"))
+						.stateEntry("S21_DONE", context -> recordEntry("S21_DONE"))
+						.stateEntry("S22", context -> recordEntry("S22"))
+						.stateEntry("S22_DONE", context -> recordEntry("S22_DONE"))
+						.stateEntry("S23", context -> recordEntry("S23"))
+						.history("H2", History.SHALLOW)
+					.and().withStates()
+						.parent("S23")
+						.initial("S231")
+						.stateEntry("S231", context -> recordEntry("S231"))
+						.stateEntry("S231_DONE", context -> recordEntry("S231_DONE"))
+						.stateEntry("S232", context -> recordEntry("S232"))
+						.stateEntry("S232_DONE", context -> recordEntry("S232_DONE"))
+						.history("H23", History.SHALLOW);
+			builder.configureTransitions()
+					.withExternal().source("S1").target("S232").event("enterBranch")
+					.and().withExternal().source("S232").target("S22").event("selectS22")
+					.and().withExternal().source("S2").target("S3").event("leave")
+					.and().withExternal().source("S1").target("H2").event("reenterH2")
+					.and().withExternal().source("S21").target("H23").event("reenterH23")
+					.and().withExternal().source("S22").target("H23").event("reenterH23")
+					.and().withExternal().source("S21").target("S21_DONE").event("advance")
+					.and().withExternal().source("S22").target("S22_DONE").event("advance")
+					.and().withExternal().source("S231").target("S231_DONE").event("advanceBranch")
+					.and().withExternal().source("S232").target("S232_DONE").event("advanceBranch");
+		});
+	}
+
+	private static String formatContext(StateMachineContext<String, String> context) {
+		if (context == null) {
+			return "null";
+		}
+		return context.getId() + " " + context.getState() + " " + formatHistory(context.getHistoryStates());
+	}
+
+	@Test
+	void completeSnapshotRollbackAcrossFreshAcquisitionAndReusedMachine() throws Exception {
+		// Fixture declaration: COMPLETE_SNAPSHOT for logical machine `id` at S1 with unset H2 and H23 history.
+		var service = rollbackService();
+		var reusedForH2 = service.acquireStateMachine(id);
+		assertThat(reusedForH2.getState().getIds()).containsExactly("S1");
+
+		var olderSnapshot = store.read(id);
+		assertThat(olderSnapshot).isNotNull();
+		assertThat(olderSnapshot.getId()).isEqualTo(id);
+		assertThat(olderSnapshot.getState()).isEqualTo("S1");
+		assertThat(olderSnapshot.getHistoryStates()).isEmpty();
+
+		// Populate H2 -> S22 and inactive nested branch H23 -> S232 on the running machine.
+		assertThat(send(reusedForH2, "enterBranch")).contains(ResultType.ACCEPTED);
+		assertThat(reusedForH2.getState().getIds()).containsExactlyInAnyOrder("S2", "S23", "S232");
+		assertThat(send(reusedForH2, "selectS22")).contains(ResultType.ACCEPTED);
+		assertThat(reusedForH2.getState().getIds()).containsExactlyInAnyOrder("S2", "S22");
+		assertThat(send(reusedForH2, "leave")).contains(ResultType.ACCEPTED);
+		assertThat(reusedForH2.getState().getIds()).containsExactly("S3");
+
+		var laterRead = store.read(id);
+		assertThat(laterRead).isNotNull();
+		assertThat(laterRead.getId()).isEqualTo(id);
+		assertThat(laterRead.getState()).isEqualTo("S3");
+		assertThat(laterRead.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22"));
+
+		// Also prepare a second reused machine with populated H2 -> S22 and H23 -> S232 for the H23 probe.
+		service.releaseStateMachine(id);
+		store.write(olderSnapshot, id);
+		var reusedForH23 = service.acquireStateMachine(id);
+		assertThat(send(reusedForH23, "enterBranch")).contains(ResultType.ACCEPTED);
+		assertThat(send(reusedForH23, "selectS22")).contains(ResultType.ACCEPTED);
+		assertThat(send(reusedForH23, "leave")).contains(ResultType.ACCEPTED);
+		assertThat(reusedForH23.getState().getIds()).containsExactly("S3");
+
+		// Roll back the stored record at key `id` to the older complete snapshot.
+		service.releaseStateMachine(id);
+		store.write(olderSnapshot, id);
+		var keysAfterRollback = actualStoredKeys();
+		var independentReadAfterRollback = store.read(id);
+		assertThat(independentReadAfterRollback).isNotNull();
+		assertThat(independentReadAfterRollback.getId()).isEqualTo(id);
+		assertThat(independentReadAfterRollback.getState()).isEqualTo("S1");
+		assertThat(independentReadAfterRollback.getHistoryStates()).isEmpty();
+
+		// 1. Fresh acquisition via DefaultStateMachineService: observe H2 re-entry and next event.
+		resetObservations();
+		effects.clear();
+		var freshH2 = service.acquireStateMachine(id);
+		assertThat(freshH2).isNotSameAs(reusedForH2);
+		assertThat(((Lifecycle) freshH2).isRunning()).isTrue();
+		var freshActiveAfterAcquire = List.copyOf(freshH2.getState().getIds());
+		var freshAcquireActions = new TreeMap<>(entryEffects);
+		var freshAcquireWrites = new TreeMap<>(attemptedWrites);
+
+		resetObservations();
+		var freshReenterH2Results = send(freshH2, "reenterH2");
+		var freshActiveAfterH2 = List.copyOf(freshH2.getState().getIds());
+		var freshH2Actions = new TreeMap<>(entryEffects);
+
+		resetObservations();
+		var freshNextResults = send(freshH2, "advance");
+		var freshActiveAfterNext = List.copyOf(freshH2.getState().getIds());
+		var freshNextActions = new TreeMap<>(entryEffects);
+		service.releaseStateMachine(id);
+
+		// 2. Fresh acquisition for inactive nested branch grandchild history H23.
+		store.write(olderSnapshot, id);
+		var freshBranch = service.acquireStateMachine(id);
+		assertThat(freshBranch.getState().getIds()).containsExactly("S1");
+		send(freshBranch, "reenterH2");
+		resetObservations();
+		var freshReenterH23Results = send(freshBranch, "reenterH23");
+		var freshActiveAfterH23 = List.copyOf(freshBranch.getState().getIds());
+		var freshH23Actions = new TreeMap<>(entryEffects);
+		resetObservations();
+		var freshNextBranchResults = send(freshBranch, "advanceBranch");
+		var freshActiveAfterNextBranch = List.copyOf(freshBranch.getState().getIds());
+		var freshNextBranchActions = new TreeMap<>(entryEffects);
+		service.releaseStateMachine(id);
+
+		// 3. Reused machine restore from the same store record via DefaultStateMachinePersister (H2 and H23).
+		store.write(olderSnapshot, id);
+		var persister = new DefaultStateMachinePersister<>(store);
+		resetObservations();
+		persister.restore(reusedForH2, id);
+		var reusedActiveAfterRestore = List.copyOf(reusedForH2.getState().getIds());
+		var reusedRestoreActions = new TreeMap<>(entryEffects);
+
+		resetObservations();
+		var reusedReenterH2Results = send(reusedForH2, "reenterH2");
+		var reusedActiveAfterH2 = List.copyOf(reusedForH2.getState().getIds());
+		var reusedH2Actions = new TreeMap<>(entryEffects);
+
+		resetObservations();
+		var reusedNextResults = send(reusedForH2, "advance");
+		var reusedActiveAfterNext = List.copyOf(reusedForH2.getState().getIds());
+		var reusedNextActions = new TreeMap<>(entryEffects);
+		reusedForH2.stopReactively().block();
+
+		store.write(olderSnapshot, id);
+		resetObservations();
+		persister.restore(reusedForH23, id);
+		var reusedH23ActiveAfterRestore = List.copyOf(reusedForH23.getState().getIds());
+		var reusedH23RestoreActions = new TreeMap<>(entryEffects);
+		send(reusedForH23, "reenterH2");
+		resetObservations();
+		var reusedReenterH23Results = send(reusedForH23, "reenterH23");
+		var reusedActiveAfterH23 = List.copyOf(reusedForH23.getState().getIds());
+		var reusedH23Actions = new TreeMap<>(entryEffects);
+		resetObservations();
+		var reusedNextBranchResults = send(reusedForH23, "advanceBranch");
+		var reusedActiveAfterNextBranch = List.copyOf(reusedForH23.getState().getIds());
+		var reusedNextBranchActions = new TreeMap<>(entryEffects);
+		reusedForH23.stopReactively().block();
+
+		// Restore rolled-back snapshot once more so cleanup sees the rollback key cleanly.
+		store.write(olderSnapshot, id);
+
+		String summary = String.format(
+				"ROLLBACK_OBSERVATION store=%s scope=COMPLETE_SNAPSHOT logicalMachine=%s keysAfterRollback=%s "
+						+ "laterRead=[%s] independentReadAfterRollback=[%s] "
+						+ "freshAcquire=%s freshAcquireActions=%s freshAcquireWrites=%s "
+						+ "freshH2=%s freshH2Actions=%s freshNext=%s freshNextActions=%s "
+						+ "freshH23=%s freshH23Actions=%s freshNextBranch=%s freshNextBranchActions=%s "
+						+ "reusedRestore=%s reusedRestoreActions=%s "
+						+ "reusedH2=%s reusedH2Actions=%s reusedNext=%s reusedNextActions=%s "
+						+ "reusedH23Restore=%s reusedH23RestoreActions=%s "
+						+ "reusedH23=%s reusedH23Actions=%s reusedNextBranch=%s reusedNextBranchActions=%s",
+				getClass().getSimpleName(), id, keysAfterRollback,
+				formatContext(laterRead), formatContext(independentReadAfterRollback),
+				freshActiveAfterAcquire, freshAcquireActions, freshAcquireWrites,
+				freshActiveAfterH2, freshH2Actions, freshActiveAfterNext, freshNextActions,
+				freshActiveAfterH23, freshH23Actions, freshActiveAfterNextBranch, freshNextBranchActions,
+				reusedActiveAfterRestore, reusedRestoreActions,
+				reusedActiveAfterH2, reusedH2Actions, reusedActiveAfterNext, reusedNextActions,
+				reusedH23ActiveAfterRestore, reusedH23RestoreActions,
+				reusedActiveAfterH23, reusedH23Actions, reusedActiveAfterNextBranch, reusedNextBranchActions);
+		log.info(summary);
+		if (reporter != null) {
+			reporter.publishEntry("rollbackObservation", summary);
+		}
+
+		// Contract assertions for fresh acquisition across all four stores.
+		assertThat(keysAfterRollback).isNotEmpty();
+		assertThat(freshActiveAfterAcquire).containsExactly("S1");
+		assertThat(freshAcquireActions).isEmpty();
+		assertThat(freshAcquireWrites).isEmpty();
+		assertThat(freshReenterH2Results).contains(ResultType.ACCEPTED);
+		assertThat(freshActiveAfterH2).containsExactlyInAnyOrder("S2", "S21");
+		assertThat(freshH2Actions).isEqualTo(Map.of("S2", 1, "S21", 1));
+		assertThat(freshNextResults).contains(ResultType.ACCEPTED);
+		assertThat(freshActiveAfterNext).containsExactlyInAnyOrder("S2", "S21_DONE");
+		assertThat(freshNextActions).isEqualTo(Map.of("S21_DONE", 1));
+
+		assertThat(freshReenterH23Results).contains(ResultType.ACCEPTED);
+		assertThat(freshActiveAfterH23).containsExactlyInAnyOrder("S2", "S23", "S231");
+		assertThat(freshH23Actions).isEqualTo(Map.of("S23", 1, "S231", 1));
+		assertThat(freshNextBranchResults).contains(ResultType.ACCEPTED);
+		assertThat(freshActiveAfterNextBranch).containsExactlyInAnyOrder("S2", "S23", "S231_DONE");
+		assertThat(freshNextBranchActions).isEqualTo(Map.of("S231_DONE", 1));
+
+		// Restore-time invariants on the reused machines (strict reused == fresh lives in the isolated #54 replay).
+		assertThat(reusedActiveAfterRestore).containsExactly("S1");
+		assertThat(reusedRestoreActions).isEmpty();
+		assertThat(reusedReenterH2Results).contains(ResultType.ACCEPTED);
+		assertThat(reusedNextResults).contains(ResultType.ACCEPTED);
+		assertThat(reusedH23ActiveAfterRestore).containsExactly("S1");
+		assertThat(reusedH23RestoreActions).isEmpty();
+		assertThat(reusedReenterH23Results).contains(ResultType.ACCEPTED);
+		assertThat(reusedNextBranchResults).contains(ResultType.ACCEPTED);
+	}
+
+	@Test
+	void rollbackCheckpointUnderSeparateKeyRecordsStoreKeyHandling() throws Exception {
+		// Fixture declaration: COMPLETE_SNAPSHOT for logical machine `id` saved at S1, written under checkpoint key `other`.
+		var service = rollbackService();
+		var original = service.acquireStateMachine(id);
+		assertThat(original.getState().getIds()).containsExactly("S1");
+
+		var olderSnapshot = store.read(id);
+		assertThat(olderSnapshot).isNotNull();
+		assertThat(olderSnapshot.getId()).isEqualTo(id);
+		assertThat(olderSnapshot.getState()).isEqualTo("S1");
+		assertThat(olderSnapshot.getHistoryStates()).isEmpty();
+
+		assertThat(send(original, "enterBranch")).contains(ResultType.ACCEPTED);
+		assertThat(send(original, "selectS22")).contains(ResultType.ACCEPTED);
+		assertThat(send(original, "leave")).contains(ResultType.ACCEPTED);
+		assertThat(original.getState().getIds()).containsExactly("S3");
+
+		var liveRecordBeforeCheckpoint = store.read(id);
+		assertThat(liveRecordBeforeCheckpoint).isNotNull();
+		assertThat(liveRecordBeforeCheckpoint.getState()).isEqualTo("S3");
+		assertThat(liveRecordBeforeCheckpoint.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22"));
+
+		// Write older complete snapshot (whose context.getId() is `id`) under separate checkpoint key `other`.
+		service.releaseStateMachine(id);
+		store.write(olderSnapshot, other);
+
+		var keysAfterCheckpointWrite = actualStoredKeys();
+		var readId = store.read(id);
+		var readOther = store.read(other);
+
+		var freshFromId = service.acquireStateMachine(id);
+		var freshIdState = List.copyOf(freshFromId.getState().getIds());
+		service.releaseStateMachine(id);
+
+		String summary = String.format(
+				"ROLLBACK_KEY_OBSERVATION store=%s scope=COMPLETE_SNAPSHOT logicalMachine=%s checkpointKey=%s "
+						+ "actualKeys=%s readId=[%s] readOther=[%s] freshAcquisitionId=%s",
+				getClass().getSimpleName(), id, other, keysAfterCheckpointWrite,
+				formatContext(readId), formatContext(readOther), freshIdState);
+		log.info(summary);
+		if (reporter != null) {
+			reporter.publishEntry("rollbackKeyObservation", summary);
+		}
+
+		// Store-neutral invariants only (never assert JPA's key-override/null-checkpoint behavior as expected;
+		// the strict checkpoint-key isolation assertion lives in the isolated #54 replay).
+		assertThat(keysAfterCheckpointWrite).isNotEmpty();
+		assertThat(readId).isNotNull();
+		assertThat(readId.getId()).isEqualTo(id);
+		assertThat(freshIdState).containsExactly(readId.getState());
 	}
 
 	private final class ObservingRuntimePersister implements StateMachineRuntimePersister<String, String, String> {
