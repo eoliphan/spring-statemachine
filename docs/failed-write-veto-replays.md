@@ -2,12 +2,15 @@
 
 This document records the failed-write veto observations across the ordinary, choice and history transition paths for #52 (under parent #20), along with bounded failing replays for each confirmed fault. All contract cases run against memory, JPA, Redis and MongoDB without changes to the four store adapters, and without asserting a failed veto as correct behavior.
 
-## Scope and target revision
+## Scope and target revisions
 
-- **Target production revision**: `b7a0354378eec55d218c4d017f7adb9747c38219` (no changes under `src/main`).
+Keep the unchanged production baseline revision and the test harness revision distinct:
+
+- **Unchanged production baseline revision**: `b7a0354378eec55d218c4d017f7adb9747c38219` (`git diff b7a03543..HEAD -- '*/src/main/*'` is empty; no production code under `src/main` changed).
+- **Test harness revision**: `t3/implement-issue-52` (contract cases introduced in `a7cdec90` and refined at `HEAD` of `t3/implement-issue-52`).
 - **Contract seam**: `AcquisitionContract` (`spring-statemachine-data/src/testFixtures/java/org/springframework/statemachine/data/AcquisitionContract.java`).
 - **Write-failure injection**: `AcquisitionContract.recordWrite(String key, String state)` throws `IllegalStateException` when `state` matches the chosen destination, before any store adapter delegates to its backing repository. None of `MemoryAcquisitionContractTests`, `JpaAcquisitionContractTests`, `RedisAcquisitionContractTests` or `MongoDbAcquisitionContractTests` was modified.
-- **Machine definition**: `AcquisitionContract.vetoService()` defines one machine containing:
+- **Machine definition**: `AcquisitionContract.vetoService()` defines one machine with `stateEntry` actions on `S1`, `S2`, `S3`, `C1`, `C2`, `S21` and `S22` (separate from `initial("S1")` and `initial("S21")` selection):
   - Ordinary path: `S1 --(ordinary)--> S3`
   - Choice path: `S1 --(choose, header route=c1)--> C -> C1` (with `last` target `C2`)
   - History path: `S1 --(open)--> [S2, S22] --(leave)--> S3 --(reenter)--> H2 -> [S2, S22]` (shallow history `H2` under composite state `S2` with initial state `S21`)
@@ -32,8 +35,8 @@ Ordered traces captured on every store:
 - `ordinary-failed-write`: `[pre:S3, write-failed:S3]`
 - `choice-control`: `[pre:C1, write-delegated:C1, entry:C1]`
 - `choice-failed-write`: `[pre:C1, write-failed:C1, entry:C1]`
-- `history-control`: `[pre:S22, write-delegated:S22, entry:S2, entry:S21, write-delegated:S21, entry:S22]`
-- `history-failed-write`: `[pre:S22, write-failed:S22, entry:S2, entry:S21, write-delegated:S21, entry:S22]`
+- `history-control`: `[pre:S22, write-delegated:S22, entry:S2, write-delegated:S21, entry:S21, entry:S22]`
+- `history-failed-write`: `[pre:S22, write-failed:S22, entry:S2, write-delegated:S21, entry:S21, entry:S22]`
 
 ## Destinations established after a veto
 
@@ -59,7 +62,15 @@ In `AbstractStateMachine.switchToState` (`spring-statemachine-core/src/main/java
 
 ## Bounded failing replays for confirmed faults
 
-The committed contract tests in `AcquisitionContract` stay green across all four stores without asserting any failed veto or overwrite as expected behavior. To reproduce each confirmed fault as a failing test at `b7a0354378eec55d218c4d017f7adb9747c38219`, append the replay assertions below and run the focused store commands.
+The committed contract tests in `AcquisitionContract` stay green across all four stores without asserting any failed veto or overwrite as expected behavior.
+
+The three replay methods live in the `t3/implement-issue-52` test harness (first introduced at `a7cdec90` and updated at `HEAD` of `t3/implement-issue-52`) and do not exist in `AcquisitionContract.java` at `b7a03543`. To reproduce against an isolated `b7a03543` production baseline checkout, overlay `AcquisitionContract.java` from the `t3/implement-issue-52` harness first:
+
+```sh
+git checkout t3/implement-issue-52 -- spring-statemachine-data/src/testFixtures/java/org/springframework/statemachine/data/AcquisitionContract.java
+```
+
+On `t3/implement-issue-52` (`HEAD`) itself, `src/main` is byte-identical to `b7a03543`, so append the replay assertions directly and run the focused store commands.
 
 ### Focused replay command (all four stores)
 
@@ -82,7 +93,7 @@ assertThat(count(entryEffects, "C1")).isZero();
 assertThat(live).containsExactlyElementsOf(fresh);
 ```
 
-- **Observed baseline failure at `b7a03543` on Memory, JPA, Redis and MongoDB** (4 of 4 failed, 0 skipped):
+- **Observed baseline failure at production baseline `b7a03543` with `t3/implement-issue-52` harness (introduced at `a7cdec90`, refreshed at `HEAD`) on Memory, JPA, Redis and MongoDB** (4 of 4 failed, 0 skipped):
   - `AssertionFailedError`: `Expecting actual: ["C1"] to contain exactly (and in same order): ["S1"]`
 
 ### Replay 2: History resolved target (`S22`) ignores failed-write veto
@@ -100,13 +111,13 @@ assertThat(stored.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22
 assertThat(fresh).containsExactly("S3");
 ```
 
-- **Observed baseline failure at `b7a03543` on Memory, JPA, Redis and MongoDB** (4 of 4 failed, 0 skipped):
+- **Observed baseline failure at production baseline `b7a03543` with `t3/implement-issue-52` harness (introduced at `a7cdec90`, refreshed at `HEAD`) on Memory, JPA, Redis and MongoDB** (4 of 4 failed, 0 skipped):
   - `AssertionFailedError`: `Expecting actual: ["S2", "S22"] to contain exactly (and in same order): ["S3"]`
 
 ### Out-of-scope discovery replay: Successful history re-entry overwrites root record with child initial `S21`
 
 - **Target test**: `AcquisitionContract.historyTransitionControlInterceptsAndWritesResolvedTarget`
-- **Mechanism**: During `S3 --(reenter)--> H2 -> S22`, root `preStateChange` delegates a write of `S22`. Entering composite state `S2` then starts `S2`'s submachine without disabling its initial transition (`StateMachineState.entry` does not call `setInitialEnabled(false)` for `HISTORY_SHALLOW` or `HISTORY_DEEP`). That child initial transition runs `S21`'s entry action and calls `postStateChange(S21, INITIAL)`, which delegates a write of `S21 {null=S22}` under the shared root key `id` (the child-write publication problem tracked under #14/#15).
+- **Mechanism**: During `S3 --(reenter)--> H2 -> S22`, root `preStateChange` delegates a write of `S22`. Entering composite state `S2` then starts `S2`'s submachine without disabling its initial transition (`StateMachineState.entry` does not call `setInitialEnabled(false)` for `HISTORY_SHALLOW` or `HISTORY_DEEP`). That child initial transition calls `postStateChange(S21, INITIAL)`, which delegates a write of `S21 {null=S22}` under the shared root key `id` (the child-write publication problem tracked under #14/#15), and then executes `S21`'s `stateEntry` action.
 - **Replay assertions** (append at the end of the method):
 
 ```java
@@ -116,7 +127,7 @@ assertThat(stored.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22
 assertThat(fresh).containsExactlyInAnyOrder("S2", "S22");
 ```
 
-- **Observed baseline failure at `b7a03543` on Memory, JPA, Redis and MongoDB** (4 of 4 failed, 0 skipped):
+- **Observed baseline failure at production baseline `b7a03543` with `t3/implement-issue-52` harness (introduced at `a7cdec90`, refreshed at `HEAD`) on Memory, JPA, Redis and MongoDB** (4 of 4 failed, 0 skipped):
   - `AssertionFailedError`: `expected: 0 but was: 1` on `count(entryEffects, "S21")`, with independent read `S21 {null=S22}` and fresh acquisition `[S2, S21]`.
 
 ## Portable contract execution and required-cases gate

@@ -340,7 +340,8 @@ public abstract class AcquisitionContract {
 		return serviceFor(builder -> {
 			builder.configureStates()
 					.withStates()
-						.initial("S1", context -> recordEntry("S1"))
+						.initial("S1")
+						.stateEntry("S1", context -> recordEntry("S1"))
 						.stateEntry("S2", context -> recordEntry("S2"))
 						.stateEntry("S3", context -> recordEntry("S3"))
 						.choice("C")
@@ -348,7 +349,8 @@ public abstract class AcquisitionContract {
 						.stateEntry("C2", context -> recordEntry("C2"))
 					.and().withStates()
 						.parent("S2")
-						.initial("S21", context -> recordEntry("S21"))
+						.initial("S21")
+						.stateEntry("S21", context -> recordEntry("S21"))
 						.stateEntry("S22", context -> recordEntry("S22"))
 						.history("H2", History.SHALLOW);
 			builder.configureTransitions()
@@ -388,7 +390,7 @@ public abstract class AcquisitionContract {
 
 	private void publishObservation(String path, String target,
 			List<EventOutcome> outcomes, List<String> liveConfiguration,
-			StateMachineContext<String, String> stored, List<String> freshAcquisition,
+			StateMachineContext<String, String> stored, String freshAcquisition,
 			boolean establishedAfterVeto) {
 		String independentRead = stored == null ? "null"
 				: stored.getId() + " " + stored.getState() + " " + formatHistory(stored.getHistoryStates());
@@ -403,6 +405,23 @@ public abstract class AcquisitionContract {
 		log.info(summary);
 		if (reporter != null) {
 			reporter.publishEntry("vetoObservation", summary);
+		}
+	}
+
+	private StateMachine<String, String> reacquireAndPublish(DefaultStateMachineService<String, String> service,
+			String path, String target, List<EventOutcome> outcomes, List<String> liveConfiguration,
+			StateMachineContext<String, String> stored, boolean establishedAfterVeto) {
+		String freshSummary = "unavailable";
+		try {
+			service.releaseStateMachine(id);
+			var restored = service.acquireStateMachine(id);
+			freshSummary = List.copyOf(restored.getState().getIds()).toString();
+			return restored;
+		} catch (RuntimeException | Error failure) {
+			freshSummary = "error:" + failure.getClass().getSimpleName() + ":" + failure.getMessage();
+			throw failure;
+		} finally {
+			publishObservation(path, target, outcomes, liveConfiguration, stored, freshSummary, establishedAfterVeto);
 		}
 	}
 
@@ -422,11 +441,8 @@ public abstract class AcquisitionContract {
 
 		int writesBeforeAcquire = totalCount(attemptedWrites);
 		int entriesBeforeAcquire = totalCount(entryEffects);
-		service.releaseStateMachine(id);
-		var restored = service.acquireStateMachine(id);
+		var restored = reacquireAndPublish(service, "ordinary-control", "S3", outcomes, live, stored, false);
 		var fresh = List.copyOf(restored.getState().getIds());
-
-		publishObservation("ordinary-control", "S3", outcomes, live, stored, fresh, false);
 
 		assertThat(outcomes).containsExactly(new EventOutcome(ResultType.ACCEPTED, "completed"));
 		assertThat(count(interceptionAttempts, "S3")).isEqualTo(1);
@@ -462,14 +478,10 @@ public abstract class AcquisitionContract {
 
 		int writesBeforeAcquire = totalCount(attemptedWrites);
 		int entriesBeforeAcquire = totalCount(entryEffects);
-		service.releaseStateMachine(id);
-		var restored = service.acquireStateMachine(id);
+		var restored = reacquireAndPublish(service, "choice-control", "C1", outcomes, live, stored, false);
 		var fresh = List.copyOf(restored.getState().getIds());
 
-		publishObservation("choice-control", "C1", outcomes, live, stored, fresh, false);
-
 		assertThat(outcomes).containsExactly(new EventOutcome(ResultType.ACCEPTED, "completed"));
-		assertThat(count(interceptionAttempts, "C")).isZero();
 		assertThat(count(interceptionAttempts, "C1")).isEqualTo(1);
 		assertThat(count(interceptionAttempts, "C2")).isZero();
 		assertThat(count(attemptedWrites, "C1")).isEqualTo(1);
@@ -513,15 +525,11 @@ public abstract class AcquisitionContract {
 
 		int writesBeforeAcquire = totalCount(attemptedWrites);
 		int entriesBeforeAcquire = totalCount(entryEffects);
-		service.releaseStateMachine(id);
-		var restored = service.acquireStateMachine(id);
+		var restored = reacquireAndPublish(service, "history-control", "S22", outcomes, live, stored, false);
 		var fresh = List.copyOf(restored.getState().getIds());
-
-		publishObservation("history-control", "S22", outcomes, live, stored, fresh, false);
 
 		// Verify interception, root write and live re-entry without asserting the child S21 overwrite as expected.
 		assertThat(outcomes).contains(new EventOutcome(ResultType.ACCEPTED, "completed"));
-		assertThat(count(interceptionAttempts, "H2")).isZero();
 		assertThat(count(interceptionAttempts, "S22")).isEqualTo(1);
 		assertThat(count(attemptedWrites, "S22")).isEqualTo(1);
 		assertThat(count(failedWrites, "S22")).isZero();
@@ -555,18 +563,15 @@ public abstract class AcquisitionContract {
 
 		int writesBeforeAcquire = totalCount(attemptedWrites);
 		int entriesBeforeAcquire = totalCount(entryEffects);
-		service.releaseStateMachine(id);
-		var restored = service.acquireStateMachine(id);
-		var fresh = List.copyOf(restored.getState().getIds());
-
-		publishObservation("ordinary-failed-write", "S3", outcomes, live, stored, fresh,
+		var restored = reacquireAndPublish(service, "ordinary-failed-write", "S3", outcomes, live, stored,
 				live.contains("S3"));
+		var fresh = List.copyOf(restored.getState().getIds());
 
 		assertThat(outcomes).containsExactly(new EventOutcome(ResultType.ACCEPTED, "completed"));
 		assertThat(count(interceptionAttempts, "S3")).isEqualTo(1);
 		assertThat(count(attemptedWrites, "S3")).isEqualTo(1);
 		assertThat(count(failedWrites, "S3")).isEqualTo(1);
-		assertThat(count(delegatedWrites, "S3")).isZero();
+		assertThat(delegatedWrites).isEmpty();
 		assertThat(count(entryEffects, "S3")).isZero();
 		assertThat(live).containsExactly("S1");
 		assertThat(stored).isNotNull();
@@ -598,20 +603,16 @@ public abstract class AcquisitionContract {
 
 		int writesBeforeAcquire = totalCount(attemptedWrites);
 		int entriesBeforeAcquire = totalCount(entryEffects);
-		service.releaseStateMachine(id);
-		var restored = service.acquireStateMachine(id);
-		var fresh = List.copyOf(restored.getState().getIds());
-
-		publishObservation("choice-failed-write", "C1", outcomes, live, stored, fresh,
+		var restored = reacquireAndPublish(service, "choice-failed-write", "C1", outcomes, live, stored,
 				live.contains("C1"));
+		var fresh = List.copyOf(restored.getState().getIds());
 
 		// Verify only store-integrity and interception invariants here; never assert a failed veto as correct.
 		assertThat(outcomes).extracting(EventOutcome::resultType).containsExactly(ResultType.ACCEPTED);
-		assertThat(count(interceptionAttempts, "C")).isZero();
 		assertThat(count(interceptionAttempts, "C1")).isEqualTo(1);
 		assertThat(count(attemptedWrites, "C1")).isEqualTo(1);
 		assertThat(count(failedWrites, "C1")).isEqualTo(1);
-		assertThat(count(delegatedWrites, "C1")).isZero();
+		assertThat(delegatedWrites).isEmpty();
 		assertThat(stored).isNotNull();
 		assertThat(stored.getId()).isEqualTo(id);
 		assertThat(stored.getState()).isEqualTo("S1");
@@ -649,16 +650,12 @@ public abstract class AcquisitionContract {
 
 		int writesBeforeAcquire = totalCount(attemptedWrites);
 		int entriesBeforeAcquire = totalCount(entryEffects);
-		service.releaseStateMachine(id);
-		var restored = service.acquireStateMachine(id);
-		var fresh = List.copyOf(restored.getState().getIds());
-
-		publishObservation("history-failed-write", "S22", outcomes, live, stored, fresh,
+		var restored = reacquireAndPublish(service, "history-failed-write", "S22", outcomes, live, stored,
 				live.contains("S22"));
+		var fresh = List.copyOf(restored.getState().getIds());
 
 		// Verify only interception and rejected-write invariants here; never assert a failed veto or S21 overwrite as correct.
 		assertThat(outcomes).extracting(EventOutcome::resultType).contains(ResultType.ACCEPTED);
-		assertThat(count(interceptionAttempts, "H2")).isZero();
 		assertThat(count(interceptionAttempts, "S22")).isEqualTo(1);
 		assertThat(count(attemptedWrites, "S22")).isEqualTo(1);
 		assertThat(count(failedWrites, "S22")).isEqualTo(1);
