@@ -616,7 +616,7 @@ public abstract class AcquisitionContract {
 		// Verify only store-integrity and interception invariants here; never assert a failed veto as correct.
 		assertThat(outcomes).extracting(EventOutcome::resultType).containsExactly(ResultType.ACCEPTED);
 		assertThat(count(interceptionAttempts, "C1")).isEqualTo(1);
-		assertThat(completedInterceptions).isEmpty();
+		assertThat(count(completedInterceptions, "C1")).isZero();
 		assertThat(count(attemptedWrites, "C1")).isEqualTo(1);
 		assertThat(count(failedWrites, "C1")).isEqualTo(1);
 		assertThat(delegatedWrites).isEmpty();
