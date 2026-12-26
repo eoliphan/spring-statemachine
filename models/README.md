@@ -1,6 +1,6 @@
 # Acquisition and history experiments
 
-Run from the repository root with Quint 0.32.0 and Node. These are sampled traces of small protocols. They establish neither exhaustive coverage nor Java correctness.
+Run from the repository root with Quint 0.32.0 and Node. Unless a section says otherwise, these are sampled traces of small protocols. They establish neither exhaustive coverage nor Java correctness.
 
 ## Acquisition and reset (#12)
 
@@ -39,6 +39,28 @@ All six witnesses occurred in 100 traces. Repeat the run with one additional opt
 | `--step=eraseStep` | Missing S2 → S22 after child replacement |
 
 Only the sibling loss has been reproduced here in Java. The other two are design counterexamples. Gate parent completion in Java, inspect the record during entry, then release, fail or cancel the parent. Check history separately from the saved active position. Verify veto on each transition path. Concurrent writers, ambiguous owners, partial storage failures and the implementation of final publication remain open.
+
+## Dispatch of an accepted event (#78)
+
+```sh
+quint typecheck models/deferral.qnt
+quint test models/deferral_test.qnt
+quint verify models/deferral.qnt --inductive-invariant=inductive --invariants actsAtMostOnce noLossWhileDeferring noReplayAfterPeerAcceptance
+```
+
+Two parallel regions receive two events with equal content. Receipt, queueing, dispatch, effect and recall are separate steps, and a region can change state between them. The third command needs Java. It proves the three properties for `step` at every depth of this model. It took 7 seconds.
+
+`step` is the proposed rule: a region acts on a kept event only after every other region has finished with its own acceptance and none acted. The other designs fail:
+
+| Option for `quint verify --max-steps=8` | Result |
+| --- | --- |
+| `--step=todayStep --invariant=noLossWhileDeferring` | The region drops the event and nobody acts on it. |
+| `--step=localStep --invariant=noReplayAfterPeerAcceptance` | One region acts, then the other replays its copy. |
+| `--step=unclaimedStep --invariant=actsAtMostOnce` | Repeated recall items act twice, as before #41. |
+
+`deferral_test.qnt` has exact schedules to replay in Java. The model leaves out timers, saving, restarts, errors, guards, nested deferral and queue order. It assumes that a region handles one queue item at a time. It does not show that an event eventually acts, and it does not establish Java correctness.
+
+`deferral.fm-claim.json` records the checked model hash, the properties and the verdict.
 
 ## Cost and recommendation
 

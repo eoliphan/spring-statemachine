@@ -1,0 +1,148 @@
+{
+  "claim_version": 1,
+  "model": "deferral.qnt",
+  "check": {
+    "properties": [
+      {
+        "invariant": "actsAtMostOnce",
+        "witnesses": [
+          "recalledActs"
+        ]
+      },
+      {
+        "invariant": "noLossWhileDeferring",
+        "witnesses": [
+          "peerCancelsCopy"
+        ]
+      },
+      {
+        "invariant": "noReplayAfterPeerAcceptance",
+        "witnesses": [
+          "peerCancelsCopy"
+        ]
+      }
+    ],
+    "maxSteps": 6,
+    "inductiveInvariant": "inductive"
+  },
+  "provenance": {
+    "model_sha256": "ed3e5ba42b0b391b7fe43add58457cd3c3848d13c03d6ed6644a115f1eaa8b0c",
+    "subject": "spring-statemachine-core/src/main/java/org/springframework/statemachine/support/ReactiveStateMachineExecutor.java",
+    "subject_commit": "ccb6db9784694e15a3fb2fb0fb101b3987d1ef99",
+    "subject_dirty": false,
+    "subject_repo": {
+      "remote": "https://github.com/eoliphan/spring-statemachine.git",
+      "name": "model-issue-78"
+    }
+  },
+  "verdict": {
+    "verdict": "verified-inductive",
+    "reason": "Proven at every depth by the inductive invariant `inductive`; witnesses reachable; mutant caught. This claim is not bounded by --max-steps.",
+    "error_class": null,
+    "provenance": {
+      "model_sha256": "ed3e5ba42b0b391b7fe43add58457cd3c3848d13c03d6ed6644a115f1eaa8b0c",
+      "subject": "spring-statemachine-core/src/main/java/org/springframework/statemachine/support/ReactiveStateMachineExecutor.java",
+      "subject_commit": "ccb6db9784694e15a3fb2fb0fb101b3987d1ef99",
+      "subject_dirty": false,
+      "subject_repo": {
+        "remote": "https://github.com/eoliphan/spring-statemachine.git",
+        "name": "model-issue-78"
+      }
+    },
+    "tool": {
+      "name": "quint",
+      "version": "0.32.0"
+    },
+    "bounds": {
+      "maxSteps": 6
+    },
+    "invariants": [
+      "actsAtMostOnce",
+      "noLossWhileDeferring",
+      "noReplayAfterPeerAcceptance"
+    ],
+    "witnesses": [
+      {
+        "name": "recalledActs",
+        "invariant": "actsAtMostOnce",
+        "reachable": true,
+        "status": "reachable"
+      },
+      {
+        "name": "peerCancelsCopy",
+        "invariant": "noLossWhileDeferring",
+        "reachable": true,
+        "status": "reachable"
+      },
+      {
+        "name": "peerCancelsCopy",
+        "invariant": "noReplayAfterPeerAcceptance",
+        "reachable": true,
+        "status": "reachable"
+      }
+    ],
+    "mutation": {
+      "attempted": true,
+      "strategy": "drop-conjunct",
+      "caught": true,
+      "caught_by": "actsAtMostOnce",
+      "site": "line 88: dropped guard copies.get((r, o)).status == \"accepted\"",
+      "probed": 7,
+      "survivors": [
+        {
+          "strategy": "drop-conjunct",
+          "site": "line 70: dropped guard idle(r)"
+        },
+        {
+          "strategy": "drop-conjunct",
+          "site": "line 71: dropped guard conf.get(r) != c"
+        },
+        {
+          "strategy": "drop-conjunct",
+          "site": "line 78: dropped guard copies.get((r, o)).status == \"unseen\""
+        }
+      ],
+      "reason": null
+    },
+    "induction": {
+      "attempted": true,
+      "invariant": "inductive",
+      "status": "inductive",
+      "cti": null,
+      "message": null
+    },
+    "rounds": {
+      "used": 2,
+      "budget": 5
+    },
+    "capabilities": {
+      "quint": {
+        "present": true,
+        "version": "0.32.0",
+        "status": "ok",
+        "hint": null
+      },
+      "java": {
+        "present": true,
+        "version": "25",
+        "status": "ok",
+        "hint": null
+      },
+      "quint_kit": {
+        "present": true,
+        "status": "ok",
+        "plugin": "quint",
+        "marketplace": "skillforge",
+        "reason": null
+      },
+      "can": {
+        "triage": true,
+        "typecheck": true,
+        "simulate": true,
+        "verify": true
+      },
+      "notes": []
+    },
+    "trace": null
+  }
+}
