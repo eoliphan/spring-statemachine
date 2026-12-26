@@ -61,6 +61,7 @@ public abstract class AcquisitionContract {
 	private final List<String> effects = new CopyOnWriteArrayList<>();
 	private final List<DefaultStateMachineService<String, String>> services = new ArrayList<>();
 	private final Map<String, Integer> interceptionAttempts = new ConcurrentHashMap<>();
+	private final Map<String, Integer> completedInterceptions = new ConcurrentHashMap<>();
 	private final Map<String, Integer> attemptedWrites = new ConcurrentHashMap<>();
 	private final Map<String, Integer> failedWrites = new ConcurrentHashMap<>();
 	private final Map<String, Integer> delegatedWrites = new ConcurrentHashMap<>();
@@ -105,6 +106,7 @@ public abstract class AcquisitionContract {
 
 	private void resetObservations() {
 		interceptionAttempts.clear();
+		completedInterceptions.clear();
 		attemptedWrites.clear();
 		failedWrites.clear();
 		delegatedWrites.clear();
@@ -395,13 +397,13 @@ public abstract class AcquisitionContract {
 		String independentRead = stored == null ? "null"
 				: stored.getId() + " " + stored.getState() + " " + formatHistory(stored.getHistoryStates());
 		String summary = String.format(
-				"VETO_OBSERVATION store=%s path=%s target=%s interceptions=%s attemptedWrites=%s "
-						+ "failedWrites=%s delegatedWrites=%s entryEffects=%s trace=%s eventResults=%s "
-						+ "live=%s independentRead=[%s] freshAcquisition=%s establishedAfterVeto=%s",
+				"VETO_OBSERVATION store=%s path=%s target=%s interceptions=%s completedInterceptions=%s "
+						+ "attemptedWrites=%s failedWrites=%s delegatedWrites=%s entryEffects=%s trace=%s "
+						+ "eventResults=%s live=%s independentRead=[%s] freshAcquisition=%s establishedAfterVeto=%s",
 				getClass().getSimpleName(), path, target, new TreeMap<>(interceptionAttempts),
-				new TreeMap<>(attemptedWrites), new TreeMap<>(failedWrites), new TreeMap<>(delegatedWrites),
-				new TreeMap<>(entryEffects), trace, outcomes, liveConfiguration, independentRead, freshAcquisition,
-				establishedAfterVeto);
+				new TreeMap<>(completedInterceptions), new TreeMap<>(attemptedWrites), new TreeMap<>(failedWrites),
+				new TreeMap<>(delegatedWrites), new TreeMap<>(entryEffects), trace, outcomes, liveConfiguration,
+				independentRead, freshAcquisition, establishedAfterVeto);
 		log.info(summary);
 		if (reporter != null) {
 			reporter.publishEntry("vetoObservation", summary);
@@ -446,6 +448,7 @@ public abstract class AcquisitionContract {
 
 		assertThat(outcomes).containsExactly(new EventOutcome(ResultType.ACCEPTED, "completed"));
 		assertThat(count(interceptionAttempts, "S3")).isEqualTo(1);
+		assertThat(count(completedInterceptions, "S3")).isEqualTo(1);
 		assertThat(count(attemptedWrites, "S3")).isEqualTo(1);
 		assertThat(count(failedWrites, "S3")).isZero();
 		assertThat(count(delegatedWrites, "S3")).isEqualTo(1);
@@ -483,6 +486,7 @@ public abstract class AcquisitionContract {
 
 		assertThat(outcomes).containsExactly(new EventOutcome(ResultType.ACCEPTED, "completed"));
 		assertThat(count(interceptionAttempts, "C1")).isEqualTo(1);
+		assertThat(count(completedInterceptions, "C1")).isEqualTo(1);
 		assertThat(count(interceptionAttempts, "C2")).isZero();
 		assertThat(count(attemptedWrites, "C1")).isEqualTo(1);
 		assertThat(count(failedWrites, "C1")).isZero();
@@ -528,9 +532,10 @@ public abstract class AcquisitionContract {
 		var restored = reacquireAndPublish(service, "history-control", "S22", outcomes, live, stored, false);
 		var fresh = List.copyOf(restored.getState().getIds());
 
-		// Verify interception, root write and live re-entry without asserting the child S21 overwrite as expected.
+		// Verify interception, successful root preStateChange return and live re-entry without asserting the child S21 overwrite as expected.
 		assertThat(outcomes).contains(new EventOutcome(ResultType.ACCEPTED, "completed"));
 		assertThat(count(interceptionAttempts, "S22")).isEqualTo(1);
+		assertThat(count(completedInterceptions, "S22")).isEqualTo(1);
 		assertThat(count(attemptedWrites, "S22")).isEqualTo(1);
 		assertThat(count(failedWrites, "S22")).isZero();
 		assertThat(count(delegatedWrites, "S22")).isEqualTo(1);
@@ -569,6 +574,7 @@ public abstract class AcquisitionContract {
 
 		assertThat(outcomes).containsExactly(new EventOutcome(ResultType.ACCEPTED, "completed"));
 		assertThat(count(interceptionAttempts, "S3")).isEqualTo(1);
+		assertThat(completedInterceptions).isEmpty();
 		assertThat(count(attemptedWrites, "S3")).isEqualTo(1);
 		assertThat(count(failedWrites, "S3")).isEqualTo(1);
 		assertThat(delegatedWrites).isEmpty();
@@ -610,6 +616,7 @@ public abstract class AcquisitionContract {
 		// Verify only store-integrity and interception invariants here; never assert a failed veto as correct.
 		assertThat(outcomes).extracting(EventOutcome::resultType).containsExactly(ResultType.ACCEPTED);
 		assertThat(count(interceptionAttempts, "C1")).isEqualTo(1);
+		assertThat(completedInterceptions).isEmpty();
 		assertThat(count(attemptedWrites, "C1")).isEqualTo(1);
 		assertThat(count(failedWrites, "C1")).isEqualTo(1);
 		assertThat(delegatedWrites).isEmpty();
@@ -657,6 +664,7 @@ public abstract class AcquisitionContract {
 		// Verify only interception and rejected-write invariants here; never assert a failed veto or S21 overwrite as correct.
 		assertThat(outcomes).extracting(EventOutcome::resultType).contains(ResultType.ACCEPTED);
 		assertThat(count(interceptionAttempts, "S22")).isEqualTo(1);
+		assertThat(count(completedInterceptions, "S22")).isZero();
 		assertThat(count(attemptedWrites, "S22")).isEqualTo(1);
 		assertThat(count(failedWrites, "S22")).isEqualTo(1);
 		assertThat(count(delegatedWrites, "S22")).isZero();
@@ -704,6 +712,8 @@ public abstract class AcquisitionContract {
 					increment(interceptionAttempts, target);
 					trace.add("pre:" + target);
 					interceptor.preStateChange(state, message, transition, stateMachine, rootStateMachine);
+					increment(completedInterceptions, target);
+					trace.add("pre-returned:" + target);
 				}
 
 				@Override

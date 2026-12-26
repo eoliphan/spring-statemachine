@@ -20,22 +20,22 @@ Keep the unchanged production baseline revision and the test harness revision di
 
 Memory (`MemoryAcquisitionContractTests`), JPA (`JpaAcquisitionContractTests`), Redis (`RedisAcquisitionContractTests`) and MongoDB (`MongoDbAcquisitionContractTests`) produced identical observations across all six paths. No adapter-specific differences appeared.
 
-| Path | Target | Interceptions (`preStateChange`) | Attempted / Failed / Delegated writes | Entry effects | `result.getResultType()` & `complete()` | Live configuration | Independent read (`store.read(id)`) | Fresh acquisition | Destination established after veto? |
+| Path | Target | Interceptions (`preStateChange` attempted / returned) | Attempted / Failed / Delegated writes | Entry effects | `result.getResultType()` & `complete()` | Live configuration | Independent read (`store.read(id)`) | Fresh acquisition | Destination established after veto? |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ordinary-control` | `S3` | `{S3=1}` | `{S3=1}` / `{}` / `{S3=1}` | `{S3=1}` | `ACCEPTED` / `completed` | `[S3]` | `S3 {}` | `[S3]` | No (control) |
-| `ordinary-failed-write` | `S3` | `{S3=1}` | `{S3=1}` / `{S3=1}` / `{}` | `{}` | `ACCEPTED` / `completed` | `[S1]` | `S1 {}` | `[S1]` | **No** (veto honored) |
-| `choice-control` | `C1` | `{C1=1}` | `{C1=1}` / `{}` / `{C1=1}` | `{C1=1}` | `ACCEPTED` / `completed` | `[C1]` | `C1 {}` | `[C1]` | No (control) |
-| `choice-failed-write` | `C1` | `{C1=1}` | `{C1=1}` / `{C1=1}` / `{}` | `{C1=1}` | `ACCEPTED` / `completed` | `[C1]` | `S1 {}` | `[S1]` | **Yes (`C1`)** |
-| `history-control` | `S22` | `{S22=1}` | `{S21=1, S22=1}` / `{}` / `{S21=1, S22=1}` | `{S2=1, S21=1, S22=1}` | `ACCEPTED` / `completed` | `[S2, S22]` | `S21 {null=S22}` | `[S2, S21]` | No (control; see out-of-scope discovery) |
-| `history-failed-write` | `S22` | `{S22=1}` | `{S21=1, S22=1}` / `{S22=1}` / `{S21=1}` | `{S2=1, S21=1, S22=1}` | `ACCEPTED` / `completed` | `[S2, S22]` | `S21 {null=S22}` | `[S2, S21]` | **Yes (`S2`, `S21`, `S22`; store overwritten with `S21`)** |
+| `ordinary-control` | `S3` | `{S3=1}` / `{S3=1}` | `{S3=1}` / `{}` / `{S3=1}` | `{S3=1}` | `ACCEPTED` / `completed` | `[S3]` | `S3 {}` | `[S3]` | No (control) |
+| `ordinary-failed-write` | `S3` | `{S3=1}` / `{}` | `{S3=1}` / `{S3=1}` / `{}` | `{}` | `ACCEPTED` / `completed` | `[S1]` | `S1 {}` | `[S1]` | **No** (veto honored) |
+| `choice-control` | `C1` | `{C1=1}` / `{C1=1}` | `{C1=1}` / `{}` / `{C1=1}` | `{C1=1}` | `ACCEPTED` / `completed` | `[C1]` | `C1 {}` | `[C1]` | No (control) |
+| `choice-failed-write` | `C1` | `{C1=1}` / `{}` | `{C1=1}` / `{C1=1}` / `{}` | `{C1=1}` | `ACCEPTED` / `completed` | `[C1]` | `S1 {}` | `[S1]` | **Yes (`C1`)** |
+| `history-control` | `S22` | `{S22=1}` / `{S22=1}` | `{S21=1, S22=1}` / `{}` / `{S21=1, S22=1}` | `{S2=1, S21=1, S22=1}` | `ACCEPTED` / `completed` | `[S2, S22]` | `S21 {null=S22}` | `[S2, S21]` | No (control; see out-of-scope discovery) |
+| `history-failed-write` | `S22` | `{S22=1}` / `{}` | `{S21=1, S22=1}` / `{S22=1}` / `{S21=1}` | `{S2=1, S21=1, S22=1}` | `ACCEPTED` / `completed` | `[S2, S22]` | `S21 {null=S22}` | `[S2, S21]` | **Yes (`S2`, `S21`, `S22`; store overwritten with `S21`)** |
 
 Ordered traces captured on every store:
 
-- `ordinary-control`: `[pre:S3, write-delegated:S3, entry:S3]`
+- `ordinary-control`: `[pre:S3, write-delegated:S3, pre-returned:S3, entry:S3]`
 - `ordinary-failed-write`: `[pre:S3, write-failed:S3]`
-- `choice-control`: `[pre:C1, write-delegated:C1, entry:C1]`
+- `choice-control`: `[pre:C1, write-delegated:C1, pre-returned:C1, entry:C1]`
 - `choice-failed-write`: `[pre:C1, write-failed:C1, entry:C1]`
-- `history-control`: `[pre:S22, write-delegated:S22, entry:S2, write-delegated:S21, entry:S21, entry:S22]`
+- `history-control`: `[pre:S22, write-delegated:S22, pre-returned:S22, entry:S2, write-delegated:S21, entry:S21, entry:S22]`
 - `history-failed-write`: `[pre:S22, write-failed:S22, entry:S2, write-delegated:S21, entry:S21, entry:S22]`
 
 ## Destinations established after a veto
