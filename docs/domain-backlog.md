@@ -69,4 +69,8 @@ assertThat(latest.getHistoryStates()).containsEntry("S2", "S22");
 
 LegacyContextFixtureTests pins two original Base64 records from `f3e75af2`, a current-writer two-child record and a reconstructed V1 two-child record. See [persistence fixtures and replays](persistence-fixtures-and-replays.md) for fixture classification, provenance, regeneration commands and the isolated failing replays for #15 and #18.
 
+### Failed-write veto (#20 → #52)
+
+`AcquisitionContract` injects write failures inside `recordWrite` before adapter delegation with no changes to the memory, JPA, Redis or MongoDB adapters. On `b7a03543`, all four stores behaved identically: the ordinary path honored the failed-write veto (`[S1]`, zero entry effects), while the choice path established `C1` with its entry effect and the history path established `[S2, S22]` and overwrote the stored `S3 {S2=S22}` record with child initial `S21 {null=S22}`. See [failed-write veto replays](failed-write-veto-replays.md) for full counts, traces, compatibility notes and bounded failing replays.
+
 See the [model experiments](../models/README.md) for #12 and #14, including deliberately failing controls and remaining Java coverage.
