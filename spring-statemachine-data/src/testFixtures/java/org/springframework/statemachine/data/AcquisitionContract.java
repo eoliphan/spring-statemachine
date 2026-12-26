@@ -21,20 +21,31 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestReporter;
 import org.springframework.context.Lifecycle;
+import org.springframework.messaging.Message;
 import org.springframework.messaging.support.MessageBuilder;
+import org.springframework.statemachine.StateContext;
 import org.springframework.statemachine.StateMachine;
+import org.springframework.statemachine.StateMachineContext;
 import org.springframework.statemachine.StateMachineEventResult.ResultType;
 import org.springframework.statemachine.config.StateMachineBuilder;
 import org.springframework.statemachine.config.configurers.StateConfigurer.History;
 import org.springframework.statemachine.persist.StateMachineRuntimePersister;
 import org.springframework.statemachine.service.DefaultStateMachineService;
+import org.springframework.statemachine.state.State;
+import org.springframework.statemachine.support.StateMachineInterceptor;
+import org.springframework.statemachine.transition.Transition;
 
 import reactor.core.publisher.Mono;
 
@@ -44,10 +55,20 @@ import reactor.core.publisher.Mono;
  */
 public abstract class AcquisitionContract {
 
+	private final Log log = LogFactory.getLog(getClass());
 	protected final String id = UUID.randomUUID().toString();
 	protected final String other = UUID.randomUUID().toString();
 	private final List<String> effects = new CopyOnWriteArrayList<>();
 	private final List<DefaultStateMachineService<String, String>> services = new ArrayList<>();
+	private final Map<String, Integer> interceptionAttempts = new ConcurrentHashMap<>();
+	private final Map<String, Integer> completedInterceptions = new ConcurrentHashMap<>();
+	private final Map<String, Integer> attemptedWrites = new ConcurrentHashMap<>();
+	private final Map<String, Integer> failedWrites = new ConcurrentHashMap<>();
+	private final Map<String, Integer> delegatedWrites = new ConcurrentHashMap<>();
+	private final Map<String, Integer> entryEffects = new ConcurrentHashMap<>();
+	private final List<String> trace = new CopyOnWriteArrayList<>();
+	private volatile String failWriteDestination;
+	private TestReporter reporter;
 	private StateMachineRuntimePersister<String, String, String> store;
 
 	@FunctionalInterface
@@ -55,32 +76,81 @@ public abstract class AcquisitionContract {
 		void configure(StateMachineBuilder.Builder<String, String> builder) throws Exception;
 	}
 
+	private record EventOutcome(ResultType resultType, String completion) {
+	}
+
 	protected abstract StateMachineRuntimePersister<String, String, String> openStore();
 
 	protected abstract void closeStore();
 
 	protected final void recordWrite(String key, String state) {
+		String destination = String.valueOf(state);
+		increment(attemptedWrites, destination);
+		if (destination.equals(failWriteDestination)) {
+			increment(failedWrites, destination);
+			trace.add("write-failed:" + destination);
+			throw new IllegalStateException("Injected write failure for destination " + destination);
+		}
+		increment(delegatedWrites, destination);
+		trace.add("write-delegated:" + destination);
 		effects.add(key + "=" + state);
+	}
+
+	private void failWriteFor(String destination) {
+		failWriteDestination = destination;
+	}
+
+	private void clearWriteFailure() {
+		failWriteDestination = null;
+	}
+
+	private void resetObservations() {
+		interceptionAttempts.clear();
+		completedInterceptions.clear();
+		attemptedWrites.clear();
+		failedWrites.clear();
+		delegatedWrites.clear();
+		entryEffects.clear();
+		trace.clear();
+	}
+
+	private static void increment(Map<String, Integer> counts, String key) {
+		counts.merge(key, 1, Integer::sum);
+	}
+
+	private static int count(Map<String, Integer> counts, String key) {
+		return counts.getOrDefault(key, 0);
+	}
+
+	private void recordEntry(String state) {
+		increment(entryEffects, state);
+		trace.add("entry:" + state);
+		effects.add("entry:" + state);
 	}
 
 	protected final DefaultStateMachineService<String, String> serviceFor(MachineDefinition definition)
 			throws Exception {
+		var observed = new ObservingRuntimePersister(store);
 		var builder = StateMachineBuilder.<String, String>builder();
 		builder.configureConfiguration().withConfiguration().autoStartup(true)
-				.and().withPersistence().runtimePersister(store);
+				.and().withPersistence().runtimePersister(observed);
 		definition.configure(builder);
-		var created = new DefaultStateMachineService<>(builder.createFactory(), store);
+		var created = new DefaultStateMachineService<>(builder.createFactory(), observed);
 		services.add(created);
 		return created;
 	}
 
 	@BeforeEach
-	void configure() {
+	void configure(TestReporter reporter) {
+		this.reporter = reporter;
+		clearWriteFailure();
+		resetObservations();
 		store = openStore();
 	}
 
 	@AfterEach
 	void cleanup() {
+		clearWriteFailure();
 		try {
 			for (var service : services) {
 				service.releaseStateMachine(id);
@@ -88,6 +158,7 @@ public abstract class AcquisitionContract {
 			}
 		} finally {
 			services.clear();
+			resetObservations();
 			closeStore();
 		}
 	}
@@ -265,5 +336,408 @@ public abstract class AcquisitionContract {
 
 		assertThat(send(restored, "reenter")).contains(ResultType.ACCEPTED);
 		assertThat(restored.getState().getIds()).containsExactlyInAnyOrder("S2", "S22");
+	}
+
+	private DefaultStateMachineService<String, String> vetoService() throws Exception {
+		return serviceFor(builder -> {
+			builder.configureStates()
+					.withStates()
+						.initial("S1")
+						.stateEntry("S1", context -> recordEntry("S1"))
+						.stateEntry("S2", context -> recordEntry("S2"))
+						.stateEntry("S3", context -> recordEntry("S3"))
+						.choice("C")
+						.stateEntry("C1", context -> recordEntry("C1"))
+						.stateEntry("C2", context -> recordEntry("C2"))
+					.and().withStates()
+						.parent("S2")
+						.initial("S21")
+						.stateEntry("S21", context -> recordEntry("S21"))
+						.stateEntry("S22", context -> recordEntry("S22"))
+						.history("H2", History.SHALLOW);
+			builder.configureTransitions()
+					.withExternal().source("S1").target("S3").event("ordinary")
+					.and().withExternal().source("S1").target("C").event("choose")
+					.and().withChoice().source("C")
+						.first("C1", context -> "c1".equals(context.getMessageHeaders().get("route")))
+						.last("C2")
+					.and().withExternal().source("S1").target("S22").event("open")
+					.and().withExternal().source("S2").target("S3").event("leave")
+					.and().withExternal().source("S3").target("H2").event("reenter");
+		});
+	}
+
+	private List<EventOutcome> sendWithOutcome(StateMachine<String, String> machine, Message<String> message) {
+		return machine.sendEvent(Mono.just(message))
+				.concatMap(result -> result.complete()
+						.thenReturn(new EventOutcome(result.getResultType(), "completed"))
+						.onErrorResume(error -> Mono.just(new EventOutcome(result.getResultType(),
+								"error:" + error.getClass().getSimpleName() + ":" + error.getMessage()))))
+				.collectList()
+				.block(Duration.ofSeconds(5));
+	}
+
+	private static int totalCount(Map<String, Integer> counts) {
+		return counts.values().stream().mapToInt(Integer::intValue).sum();
+	}
+
+	private static String formatHistory(Map<String, String> history) {
+		if (history == null || history.isEmpty()) {
+			return "{}";
+		}
+		var sorted = new TreeMap<String, String>();
+		history.forEach((k, v) -> sorted.put(String.valueOf(k), String.valueOf(v)));
+		return sorted.toString();
+	}
+
+	private void publishObservation(String path, String target,
+			List<EventOutcome> outcomes, List<String> liveConfiguration,
+			StateMachineContext<String, String> stored, String freshAcquisition,
+			boolean establishedAfterVeto) {
+		String independentRead = stored == null ? "null"
+				: stored.getId() + " " + stored.getState() + " " + formatHistory(stored.getHistoryStates());
+		String summary = String.format(
+				"VETO_OBSERVATION store=%s path=%s target=%s interceptions=%s completedInterceptions=%s "
+						+ "attemptedWrites=%s failedWrites=%s delegatedWrites=%s entryEffects=%s trace=%s "
+						+ "eventResults=%s live=%s independentRead=[%s] freshAcquisition=%s establishedAfterVeto=%s",
+				getClass().getSimpleName(), path, target, new TreeMap<>(interceptionAttempts),
+				new TreeMap<>(completedInterceptions), new TreeMap<>(attemptedWrites), new TreeMap<>(failedWrites),
+				new TreeMap<>(delegatedWrites), new TreeMap<>(entryEffects), trace, outcomes, liveConfiguration,
+				independentRead, freshAcquisition, establishedAfterVeto);
+		log.info(summary);
+		if (reporter != null) {
+			reporter.publishEntry("vetoObservation", summary);
+		}
+	}
+
+	private StateMachine<String, String> reacquireAndPublish(DefaultStateMachineService<String, String> service,
+			String path, String target, List<EventOutcome> outcomes, List<String> liveConfiguration,
+			StateMachineContext<String, String> stored, boolean establishedAfterVeto) {
+		String freshSummary = "unavailable";
+		try {
+			service.releaseStateMachine(id);
+			var restored = service.acquireStateMachine(id);
+			freshSummary = List.copyOf(restored.getState().getIds()).toString();
+			return restored;
+		} catch (RuntimeException | Error failure) {
+			freshSummary = "error:" + failure.getClass().getSimpleName() + ":" + failure.getMessage();
+			throw failure;
+		} finally {
+			publishObservation(path, target, outcomes, liveConfiguration, stored, freshSummary, establishedAfterVeto);
+		}
+	}
+
+	@Test
+	void ordinaryTransitionControlPersistsAndReacquires() throws Exception {
+		var service = vetoService();
+		var machine = service.acquireStateMachine(id);
+		assertThat(machine.getState().getIds()).containsExactly("S1");
+		assertThat(store.read(id).getState()).isEqualTo("S1");
+
+		resetObservations();
+		effects.clear();
+		var outcomes = sendWithOutcome(machine, MessageBuilder.withPayload("ordinary").build());
+
+		var live = List.copyOf(machine.getState().getIds());
+		var stored = store.read(id);
+
+		int writesBeforeAcquire = totalCount(attemptedWrites);
+		int entriesBeforeAcquire = totalCount(entryEffects);
+		var restored = reacquireAndPublish(service, "ordinary-control", "S3", outcomes, live, stored, false);
+		var fresh = List.copyOf(restored.getState().getIds());
+
+		assertThat(outcomes).containsExactly(new EventOutcome(ResultType.ACCEPTED, "completed"));
+		assertThat(count(interceptionAttempts, "S3")).isEqualTo(1);
+		assertThat(count(completedInterceptions, "S3")).isEqualTo(1);
+		assertThat(count(attemptedWrites, "S3")).isEqualTo(1);
+		assertThat(count(failedWrites, "S3")).isZero();
+		assertThat(count(delegatedWrites, "S3")).isEqualTo(1);
+		assertThat(count(entryEffects, "S3")).isEqualTo(1);
+		assertThat(live).containsExactly("S3");
+		assertThat(stored).isNotNull();
+		assertThat(stored.getId()).isEqualTo(id);
+		assertThat(stored.getState()).isEqualTo("S3");
+		assertThat(restored).isNotSameAs(machine);
+		assertThat(((Lifecycle) restored).isRunning()).isTrue();
+		assertThat(fresh).containsExactly("S3");
+		assertThat(totalCount(attemptedWrites)).isEqualTo(writesBeforeAcquire);
+		assertThat(totalCount(entryEffects)).isEqualTo(entriesBeforeAcquire);
+	}
+
+	@Test
+	void choiceTransitionControlPersistsAndReacquires() throws Exception {
+		var service = vetoService();
+		var machine = service.acquireStateMachine(id);
+		assertThat(machine.getState().getIds()).containsExactly("S1");
+		assertThat(store.read(id).getState()).isEqualTo("S1");
+
+		resetObservations();
+		effects.clear();
+		var outcomes = sendWithOutcome(machine,
+				MessageBuilder.withPayload("choose").setHeader("route", "c1").build());
+
+		var live = List.copyOf(machine.getState().getIds());
+		var stored = store.read(id);
+
+		int writesBeforeAcquire = totalCount(attemptedWrites);
+		int entriesBeforeAcquire = totalCount(entryEffects);
+		var restored = reacquireAndPublish(service, "choice-control", "C1", outcomes, live, stored, false);
+		var fresh = List.copyOf(restored.getState().getIds());
+
+		assertThat(outcomes).containsExactly(new EventOutcome(ResultType.ACCEPTED, "completed"));
+		assertThat(count(interceptionAttempts, "C1")).isEqualTo(1);
+		assertThat(count(completedInterceptions, "C1")).isEqualTo(1);
+		assertThat(count(interceptionAttempts, "C2")).isZero();
+		assertThat(count(attemptedWrites, "C1")).isEqualTo(1);
+		assertThat(count(failedWrites, "C1")).isZero();
+		assertThat(count(delegatedWrites, "C1")).isEqualTo(1);
+		assertThat(count(entryEffects, "C1")).isEqualTo(1);
+		assertThat(count(entryEffects, "C2")).isZero();
+		assertThat(live).containsExactly("C1");
+		assertThat(stored).isNotNull();
+		assertThat(stored.getId()).isEqualTo(id);
+		assertThat(stored.getState()).isEqualTo("C1");
+		assertThat(restored).isNotSameAs(machine);
+		assertThat(((Lifecycle) restored).isRunning()).isTrue();
+		assertThat(fresh).containsExactly("C1");
+		assertThat(totalCount(attemptedWrites)).isEqualTo(writesBeforeAcquire);
+		assertThat(totalCount(entryEffects)).isEqualTo(entriesBeforeAcquire);
+	}
+
+	@Test
+	void historyTransitionControlInterceptsAndWritesResolvedTarget() throws Exception {
+		var service = vetoService();
+		var machine = service.acquireStateMachine(id);
+		assertThat(machine.getState().getIds()).containsExactly("S1");
+		assertThat(sendWithOutcome(machine, MessageBuilder.withPayload("open").build()))
+				.contains(new EventOutcome(ResultType.ACCEPTED, "completed"));
+		assertThat(machine.getState().getIds()).containsExactlyInAnyOrder("S2", "S22");
+		assertThat(sendWithOutcome(machine, MessageBuilder.withPayload("leave").build()))
+				.contains(new EventOutcome(ResultType.ACCEPTED, "completed"));
+		assertThat(machine.getState().getIds()).containsExactly("S3");
+		var beforeReenter = store.read(id);
+		assertThat(beforeReenter).isNotNull();
+		assertThat(beforeReenter.getState()).isEqualTo("S3");
+		assertThat(beforeReenter.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22"));
+
+		resetObservations();
+		effects.clear();
+		var outcomes = sendWithOutcome(machine, MessageBuilder.withPayload("reenter").build());
+
+		var live = List.copyOf(machine.getState().getIds());
+		var stored = store.read(id);
+
+		int writesBeforeAcquire = totalCount(attemptedWrites);
+		int entriesBeforeAcquire = totalCount(entryEffects);
+		var restored = reacquireAndPublish(service, "history-control", "S22", outcomes, live, stored, false);
+		var fresh = List.copyOf(restored.getState().getIds());
+
+		// Verify interception, successful root preStateChange return and live re-entry without asserting the child S21 overwrite as expected.
+		assertThat(outcomes).contains(new EventOutcome(ResultType.ACCEPTED, "completed"));
+		assertThat(count(interceptionAttempts, "S22")).isEqualTo(1);
+		assertThat(count(completedInterceptions, "S22")).isEqualTo(1);
+		assertThat(count(attemptedWrites, "S22")).isEqualTo(1);
+		assertThat(count(failedWrites, "S22")).isZero();
+		assertThat(count(delegatedWrites, "S22")).isEqualTo(1);
+		assertThat(count(entryEffects, "S2")).isEqualTo(1);
+		assertThat(count(entryEffects, "S22")).isEqualTo(1);
+		assertThat(live).containsExactlyInAnyOrder("S2", "S22");
+		assertThat(stored).isNotNull();
+		assertThat(stored.getId()).isEqualTo(id);
+		assertThat(restored).isNotSameAs(machine);
+		assertThat(((Lifecycle) restored).isRunning()).isTrue();
+		assertThat(totalCount(attemptedWrites)).isEqualTo(writesBeforeAcquire);
+		assertThat(totalCount(entryEffects)).isEqualTo(entriesBeforeAcquire);
+	}
+
+	@Test
+	void failedWriteVetoesOrdinaryTransition() throws Exception {
+		var service = vetoService();
+		var machine = service.acquireStateMachine(id);
+		assertThat(machine.getState().getIds()).containsExactly("S1");
+		assertThat(store.read(id).getState()).isEqualTo("S1");
+
+		resetObservations();
+		effects.clear();
+		failWriteFor("S3");
+		var outcomes = sendWithOutcome(machine, MessageBuilder.withPayload("ordinary").build());
+		clearWriteFailure();
+
+		var live = List.copyOf(machine.getState().getIds());
+		var stored = store.read(id);
+
+		int writesBeforeAcquire = totalCount(attemptedWrites);
+		int entriesBeforeAcquire = totalCount(entryEffects);
+		var restored = reacquireAndPublish(service, "ordinary-failed-write", "S3", outcomes, live, stored,
+				live.contains("S3"));
+		var fresh = List.copyOf(restored.getState().getIds());
+
+		assertThat(outcomes).containsExactly(new EventOutcome(ResultType.ACCEPTED, "completed"));
+		assertThat(count(interceptionAttempts, "S3")).isEqualTo(1);
+		assertThat(completedInterceptions).isEmpty();
+		assertThat(count(attemptedWrites, "S3")).isEqualTo(1);
+		assertThat(count(failedWrites, "S3")).isEqualTo(1);
+		assertThat(delegatedWrites).isEmpty();
+		assertThat(count(entryEffects, "S3")).isZero();
+		assertThat(live).containsExactly("S1");
+		assertThat(stored).isNotNull();
+		assertThat(stored.getId()).isEqualTo(id);
+		assertThat(stored.getState()).isEqualTo("S1");
+		assertThat(restored).isNotSameAs(machine);
+		assertThat(((Lifecycle) restored).isRunning()).isTrue();
+		assertThat(fresh).containsExactly("S1");
+		assertThat(totalCount(attemptedWrites)).isEqualTo(writesBeforeAcquire);
+		assertThat(totalCount(entryEffects)).isEqualTo(entriesBeforeAcquire);
+	}
+
+	@Test
+	void failedWriteOnChoiceTargetLeavesStoreUnchanged() throws Exception {
+		var service = vetoService();
+		var machine = service.acquireStateMachine(id);
+		assertThat(machine.getState().getIds()).containsExactly("S1");
+		assertThat(store.read(id).getState()).isEqualTo("S1");
+
+		resetObservations();
+		effects.clear();
+		failWriteFor("C1");
+		var outcomes = sendWithOutcome(machine,
+				MessageBuilder.withPayload("choose").setHeader("route", "c1").build());
+		clearWriteFailure();
+
+		var live = List.copyOf(machine.getState().getIds());
+		var stored = store.read(id);
+
+		int writesBeforeAcquire = totalCount(attemptedWrites);
+		int entriesBeforeAcquire = totalCount(entryEffects);
+		var restored = reacquireAndPublish(service, "choice-failed-write", "C1", outcomes, live, stored,
+				live.contains("C1"));
+		var fresh = List.copyOf(restored.getState().getIds());
+
+		// Verify only store-integrity and interception invariants here; never assert a failed veto as correct.
+		assertThat(outcomes).extracting(EventOutcome::resultType).containsExactly(ResultType.ACCEPTED);
+		assertThat(count(interceptionAttempts, "C1")).isEqualTo(1);
+		assertThat(count(completedInterceptions, "C1")).isZero();
+		assertThat(count(attemptedWrites, "C1")).isEqualTo(1);
+		assertThat(count(failedWrites, "C1")).isEqualTo(1);
+		assertThat(delegatedWrites).isEmpty();
+		assertThat(stored).isNotNull();
+		assertThat(stored.getId()).isEqualTo(id);
+		assertThat(stored.getState()).isEqualTo("S1");
+		assertThat(restored).isNotSameAs(machine);
+		assertThat(((Lifecycle) restored).isRunning()).isTrue();
+		assertThat(fresh).containsExactly("S1");
+		assertThat(totalCount(attemptedWrites)).isEqualTo(writesBeforeAcquire);
+		assertThat(totalCount(entryEffects)).isEqualTo(entriesBeforeAcquire);
+	}
+
+	@Test
+	void failedWriteOnHistoryTargetInterceptsAndFailsResolvedWrite() throws Exception {
+		var service = vetoService();
+		var machine = service.acquireStateMachine(id);
+		assertThat(machine.getState().getIds()).containsExactly("S1");
+		assertThat(sendWithOutcome(machine, MessageBuilder.withPayload("open").build()))
+				.contains(new EventOutcome(ResultType.ACCEPTED, "completed"));
+		assertThat(machine.getState().getIds()).containsExactlyInAnyOrder("S2", "S22");
+		assertThat(sendWithOutcome(machine, MessageBuilder.withPayload("leave").build()))
+				.contains(new EventOutcome(ResultType.ACCEPTED, "completed"));
+		assertThat(machine.getState().getIds()).containsExactly("S3");
+		var beforeReenter = store.read(id);
+		assertThat(beforeReenter).isNotNull();
+		assertThat(beforeReenter.getState()).isEqualTo("S3");
+		assertThat(beforeReenter.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22"));
+
+		resetObservations();
+		effects.clear();
+		failWriteFor("S22");
+		var outcomes = sendWithOutcome(machine, MessageBuilder.withPayload("reenter").build());
+		clearWriteFailure();
+
+		var live = List.copyOf(machine.getState().getIds());
+		var stored = store.read(id);
+
+		int writesBeforeAcquire = totalCount(attemptedWrites);
+		int entriesBeforeAcquire = totalCount(entryEffects);
+		var restored = reacquireAndPublish(service, "history-failed-write", "S22", outcomes, live, stored,
+				live.contains("S22"));
+		var fresh = List.copyOf(restored.getState().getIds());
+
+		// Verify only interception and rejected-write invariants here; never assert a failed veto or S21 overwrite as correct.
+		assertThat(outcomes).extracting(EventOutcome::resultType).contains(ResultType.ACCEPTED);
+		assertThat(count(interceptionAttempts, "S22")).isEqualTo(1);
+		assertThat(count(completedInterceptions, "S22")).isZero();
+		assertThat(count(attemptedWrites, "S22")).isEqualTo(1);
+		assertThat(count(failedWrites, "S22")).isEqualTo(1);
+		assertThat(count(delegatedWrites, "S22")).isZero();
+		assertThat(stored).isNotNull();
+		assertThat(stored.getId()).isEqualTo(id);
+		assertThat(restored).isNotSameAs(machine);
+		assertThat(((Lifecycle) restored).isRunning()).isTrue();
+		assertThat(totalCount(attemptedWrites)).isEqualTo(writesBeforeAcquire);
+		assertThat(totalCount(entryEffects)).isEqualTo(entriesBeforeAcquire);
+	}
+
+	private final class ObservingRuntimePersister implements StateMachineRuntimePersister<String, String, String> {
+
+		private final StateMachineRuntimePersister<String, String, String> delegate;
+
+		private ObservingRuntimePersister(StateMachineRuntimePersister<String, String, String> delegate) {
+			this.delegate = delegate;
+		}
+
+		@Override
+		public void write(StateMachineContext<String, String> context, String contextObj) throws Exception {
+			delegate.write(context, contextObj);
+		}
+
+		@Override
+		public StateMachineContext<String, String> read(String contextObj) throws Exception {
+			return delegate.read(contextObj);
+		}
+
+		@Override
+		public StateMachineInterceptor<String, String> getInterceptor() {
+			var interceptor = delegate.getInterceptor();
+			return new StateMachineInterceptor<>() {
+
+				@Override
+				public Message<String> preEvent(Message<String> message, StateMachine<String, String> stateMachine) {
+					return interceptor.preEvent(message, stateMachine);
+				}
+
+				@Override
+				public void preStateChange(State<String, String> state, Message<String> message,
+						Transition<String, String> transition, StateMachine<String, String> stateMachine,
+						StateMachine<String, String> rootStateMachine) {
+					String target = state == null ? "null" : state.getId();
+					increment(interceptionAttempts, target);
+					trace.add("pre:" + target);
+					interceptor.preStateChange(state, message, transition, stateMachine, rootStateMachine);
+					increment(completedInterceptions, target);
+					trace.add("pre-returned:" + target);
+				}
+
+				@Override
+				public void postStateChange(State<String, String> state, Message<String> message,
+						Transition<String, String> transition, StateMachine<String, String> stateMachine,
+						StateMachine<String, String> rootStateMachine) {
+					interceptor.postStateChange(state, message, transition, stateMachine, rootStateMachine);
+				}
+
+				@Override
+				public StateContext<String, String> preTransition(StateContext<String, String> stateContext) {
+					return interceptor.preTransition(stateContext);
+				}
+
+				@Override
+				public StateContext<String, String> postTransition(StateContext<String, String> stateContext) {
+					return interceptor.postTransition(stateContext);
+				}
+
+				@Override
+				public Exception stateMachineError(StateMachine<String, String> stateMachine, Exception exception) {
+					return interceptor.stateMachineError(stateMachine, exception);
+				}
+			};
+		}
 	}
 }

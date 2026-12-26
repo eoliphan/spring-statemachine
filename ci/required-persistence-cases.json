@@ -19,6 +19,12 @@
   },
   "cases": [
     "reacquireRestoresBeforeAutoStart",
-    "deferredStartupKeepsMissingAndExistingRecordsIndependent"
+    "deferredStartupKeepsMissingAndExistingRecordsIndependent",
+    "ordinaryTransitionControlPersistsAndReacquires",
+    "choiceTransitionControlPersistsAndReacquires",
+    "historyTransitionControlInterceptsAndWritesResolvedTarget",
+    "failedWriteVetoesOrdinaryTransition",
+    "failedWriteOnChoiceTargetLeavesStoreUnchanged",
+    "failedWriteOnHistoryTargetInterceptsAndFailsResolvedWrite"
   ]
 }
