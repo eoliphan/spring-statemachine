@@ -7,11 +7,12 @@ This document records the complete snapshot rollback results for #54 (under pare
 Keep the unchanged production baseline revision and the test harness revision distinct:
 
 - **Unchanged production baseline revision**: `e8ef0762eac29cd4eabd7891a9d5ba7db4b923c9` (`git diff e8ef0762..HEAD -- '*/src/main/*'` is empty; no production code under `src/main` changed).
-- **Test harness branch**: `t3/implement-issue-54-1`.
 - **Core seam**: `StateMachinePersister.restore` in `CompleteSnapshotRollbackTests` (`spring-statemachine-core/src/test/java/org/springframework/statemachine/persist/CompleteSnapshotRollbackTests.java`).
 - **Store seam**: `DefaultStateMachineService` and `StateMachineRuntimePersister` in `AcquisitionContract` (`spring-statemachine-data/src/testFixtures/java/org/springframework/statemachine/data/AcquisitionContract.java`), exercised by `MemoryAcquisitionContractTests`, `JpaAcquisitionContractTests`, `RedisAcquisitionContractTests` and `MongoDbAcquisitionContractTests`.
 - **Observation rule**: Every test observes history by entering through history states (`H2`, `H23`) and checking active leaves, inactive grandchildren, event acceptance, the next event and `stateEntry` action counts. No test reads the live machine's internal history field.
 - **Fixture scope and identity declarations**: Every fixture declares `COMPLETE_SNAPSHOT` and carries a distinct business payload `orderId` in extended state (`order-1001` in core tests; `"order-" + UUID` distinct from storage UUID `id` in store tests). Portable tests acquire recovered instances through a separate `recoveryService` initialized with `"uninitialized-" + UUID`, proving `orderId` is restored from persistence rather than re-initialized locally.
+- **Checked restore**: Every restore in the portable tests goes through `restoreSilently`. It clears the counters first, then requires no entry action and no write, the expected state and the expected `orderId`. Expected steps come from fixed tables written from the model definition.
+- **Reused machines in the ordinary suite**: A reused machine must follow either the restored record or the known later history. The second result is a discrepancy, not an accepted rule. The strict comparison is in the replays.
 - **Pre-rollback behavioral controls**: Every core case and every store adapter runs independent, identically seeded pre-rollback controls entering `H2` and `H23` before rollback, proving that later `S22` and `S232` history was actually remembered prior to rollback.
 - **Out of scope**: Partial updates and order isolation (sibling ticket), a new format, identity metadata, migration design (#18) and production repairs (tracked in separate tickets).
 
@@ -63,7 +64,7 @@ Writing the older complete snapshot (`context.getId() == id`, `state=S1`, `histo
 2. **Inactive nested branch grandchild history retained on reused machine (`AbstractStateMachine.java:859-880`)**: `resetStateMachineReactively` visits only direct `s.isSubmachineState()` children and never recurses into nested submachines of inactive composite states. Even when direct `H2` is overwritten (`S22 -> S2A`), grandchild `H23` retains `S232`.
 3. **Unset deep history retains later grandchild on reused machine (`AbstractStateMachine.java:859-880`)**: The same `h != null` guard leaves deep history `H2` pointing at grandchild `S232`.
 4. **JPA write ignores `contextObj` (`JpaRepositoryStateMachinePersist.java:81-87`)**: `JpaRepositoryStateMachinePersist.build` sets `@Id machineId = context.getId()` and ignores `contextObj`, whereas `RepositoryStateMachinePersist.read` queries `findById(contextObj.toString())`. `RedisRepositoryStateMachinePersist` and `MongoDbRepositoryStateMachinePersist` store `id = contextObj.toString()` separately from `machineId = context.getId()`.
-5. **Extra initial-substate entry action on non-initial history targets (`StateMachineState.java:183-219`)**: Re-entering composite state `S2` through `H2` to a non-initial target (`S2_DEFAULT`, `S2A` or `S22`) or entering `S23` through `H23` to `S232` starts the submachine without disabling its initial transition, firing `S21` (or `S231`) entry actions alongside the selected target path.
+5. **Extra initial-substate entry action on non-initial history targets (`StateMachineState.java:183-219`), an open question**: `GLOSSARY.md` says that history re-entry "includes the entry actions along the selected path". No repository document says that other entry actions are excluded. The replay assertions for this item are therefore experimental and need a human decision. Re-entering composite state `S2` through `H2` to a non-initial target (`S2_DEFAULT`, `S2A` or `S22`) or entering `S23` through `H23` to `S232` starts the submachine without disabling its initial transition, firing `S21` (or `S231`) entry actions alongside the selected target path.
 
 ## Out-of-scope discovery observed during verification
 
@@ -71,7 +72,7 @@ Writing the older complete snapshot (`context.getId() == id`, `state=S1`, `histo
 
 ## Grouped failing replays (kept out of the ordinary suite)
 
-Every replay below uses JUnit 5 `assertAll` (`import static org.junit.jupiter.api.Assertions.assertAll;`) so no earlier mismatch masks downstream leaves, inactive grandchildren, next events or action counts. All six replays were executed against unchanged production baseline `e8ef0762eac29cd4eabd7891a9d5ba7db4b923c9` with zero skips, producing 60 independently reached grouped assertion failures across 9 failing test executions.
+Every replay below uses JUnit 5 `assertAll` (`import static org.junit.jupiter.api.Assertions.assertAll;`) so no earlier mismatch masks downstream leaves, inactive grandchildren, next events or action counts. All six replays were executed against unchanged production baseline `e8ef0762eac29cd4eabd7891a9d5ba7db4b923c9` with zero skips, producing 34 grouped assertion failures across 9 failing test executions.
 
 ### Focused replay command
 
@@ -174,55 +175,36 @@ assertAll("Replay 4: inactive grandchild H23 clearance and exact S2A selected-pa
   5. `freshH2Probe` selected-path re-entry counts: `{S2=1, S21=1, S2A=1}` vs expected `{S2=1, S2A=1}`
   6. `reusedH2Probe` selected-path re-entry counts: `{S2=1, S21=1, S2A=1}` vs expected `{S2=1, S2A=1}`
 
-### Replay 5: Reused machine rollback diverges on both `H2` and `H23` across all four stores (8 grouped failures per store)
+### Replay 5: Reused machine follows later history on all four stores (2 grouped failures per store)
 
 - **Target test**: `AcquisitionContract.completeSnapshotRollbackAcrossFreshAcquisitionAndReusedMachine`
 - **Replay assertions** (append at end of method):
 
 ```java
-assertAll("Replay 5: reused H2 and inactive grandchild H23 must match fresh on every store",
-		() -> assertThat(reusedActiveAfterH2).containsExactlyInAnyOrderElementsOf(freshActiveAfterH2),
-		() -> assertThat(reusedH2Actions).isEqualTo(freshH2Actions),
-		() -> assertThat(reusedActiveAfterNext).containsExactlyInAnyOrderElementsOf(freshActiveAfterNext),
-		() -> assertThat(reusedNextActions).isEqualTo(freshNextActions),
-		() -> assertThat(reusedActiveAfterH23).containsExactlyInAnyOrderElementsOf(freshActiveAfterH23),
-		() -> assertThat(reusedH23Actions).isEqualTo(freshH23Actions),
-		() -> assertThat(reusedActiveAfterNextBranch).containsExactlyInAnyOrderElementsOf(freshActiveAfterNextBranch),
-		() -> assertThat(reusedNextBranchActions).isEqualTo(freshNextBranchActions));
+assertAll("Replay 5",
+		() -> assertThat(reusedH2).isEqualTo(UNSET_H2),
+		() -> assertThat(reusedH23).isEqualTo(UNSET_H23));
 ```
 
-- **Observed baseline result at `e8ef0762` on Memory, JPA, Redis and MongoDB** (4 of 4 stores failed, 8 grouped failures per store, 32 total failures, 0 skipped):
-  1. `reusedActiveAfterH2`: `["S2", "S22"]` vs `["S2", "S21"]`
-  2. `reusedH2Actions`: `{S2=1, S21=1, S22=1}` vs `{S2=1, S21=1}`
-  3. `reusedActiveAfterNext`: `["S2", "S22_DONE"]` vs `["S2", "S21_DONE"]`
-  4. `reusedNextActions`: `{S22_DONE=1}` vs `{S21_DONE=1}`
-  5. `reusedActiveAfterH23`: `["S2", "S23", "S232"]` vs `["S2", "S23", "S231"]`
-  6. `reusedH23Actions`: `{S23=1, S231=1, S232=1}` vs `{S23=1, S231=1}`
-  7. `reusedActiveAfterNextBranch`: `["S2", "S23", "S232_DONE"]` vs `["S2", "S23", "S231_DONE"]`
-  8. `reusedNextBranchActions`: `{S232_DONE=1}` vs `{S231_DONE=1}`
+Each comparison covers the active states and entry actions of every step.
 
-### Replay 6: Separate checkpoint key isolation fails on JPA (5 grouped failures on JPA; passes on Memory, Redis, MongoDB)
+- **Observed result at `e8ef0762`**: memory, JPA, Redis and MongoDB each fail both comparisons, with no skips.
+  - `H2`: `[S2, S22]` then `[S2, S22_DONE]`, expected `[S2, S21]` then `[S2, S21_DONE]`.
+  - `H23`: `[S2, S23, S232]` then `[S2, S23, S232_DONE]`, expected `[S2, S23, S231]` then `[S2, S23, S231_DONE]`.
+
+### Replay 6: Separate checkpoint key fails on JPA (3 grouped failures, #101)
 
 - **Target test**: `AcquisitionContract.rollbackCheckpointUnderSeparateKeyRecordsStoreKeyHandling`
-- **Replay assertions** (append at end of method):
+- **Replay assertions** (insert before `if (honorsDistinctContextKey())`):
 
 ```java
-assertAll("Replay 6: distinct checkpoint key isolation across all four stores",
-		() -> assertThat(keysAfterCheckpointWrite).hasSize(2),
-		() -> assertThat(readOther).isNotNull(),
-		() -> assertThat(readId.getState()).isEqualTo("S3"),
-		() -> assertThat(readId.getHistoryStates()).containsExactlyEntriesOf(Map.of("S2", "S22")),
-		() -> assertThat(freshIdState).containsExactly("S3"));
+assertAll("Replay 6",
+		() -> assertThat(keys).hasSize(2),
+		() -> assertRecord(readOther, "S1", Map.of(), orderId),
+		() -> assertRecord(readId, "S3", Map.of("S2", "S22"), orderId));
 ```
 
-- **Observed baseline results at `e8ef0762`** (0 skipped):
-  - Memory, Redis and MongoDB: PASS.
-  - JPA: 5 grouped failures:
-    1. `keysAfterCheckpointWrite` size: `1` (`[state_machine.machine_id=<id>(state=S1)]`) vs expected `2`
-    2. `readOther`: `null` vs expected non-null
-    3. `readId.getState()`: `"S1"` vs expected `"S3"`
-    4. `readId.getHistoryStates()`: `{}` vs expected `{"S2"="S22"}`
-    5. `freshIdState`: `["S1"]` vs expected `["S3"]`
+- **Observed result at `e8ef0762`**: memory, Redis and MongoDB pass. JPA fails all three: one row, nothing under `other`, and `S1` without history under `id`.
 
 ## Portable contract execution and required-cases gate
 

@@ -293,6 +293,8 @@ class CompleteSnapshotRollbackTests {
 		persister.restore(harness.machine, storageKey);
 		var activeAfterRestore = activeIds(harness.machine);
 		var restoreActions = harness.snapshotActionCounts();
+		assertThat(restoreActions).as("entry actions during restore").isEmpty();
+		assertThat(activeAfterRestore).containsExactly("S1");
 		var orderPayload = harness.machine.getExtendedState().getVariables().get(ORDER_PAYLOAD_KEY);
 
 		harness.resetActions();
@@ -315,6 +317,8 @@ class CompleteSnapshotRollbackTests {
 		persister.restore(harness.machine, storageKey);
 		var activeAfterRestore = activeIds(harness.machine);
 		var restoreActions = harness.snapshotActionCounts();
+		assertThat(restoreActions).as("entry actions during restore").isEmpty();
+		assertThat(activeAfterRestore).containsExactly("S1");
 		var orderPayload = harness.machine.getExtendedState().getVariables().get(ORDER_PAYLOAD_KEY);
 
 		// Enter S2 via H2 first, then enter inactive nested branch S23 via its own history H23.
