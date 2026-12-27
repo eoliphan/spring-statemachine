@@ -14,7 +14,9 @@ Keep the unchanged production baseline revision and the test harness revision di
 
 ## Verification matrix on `e8ef0762`
 
-Every scenario starts in `S1`, enters `S2` on an accepted `E1`, defines a triggerless transition `S2 -> S3` with a transition effect counter, counts parent exits (`stateExited` listener callback and `stateExit` action), completion transitions and transition effects separately, checks bounded pre-final stability (`350 ms`), verifies causal timeline ordering on serial releases, and checks bounded post-final count stability (`400 ms`).
+Every scenario starts in `S1`, enters `S2` on an accepted `E1`, defines a triggerless transition `S2 -> S3` with a transition effect counter, counts parent exits (`stateExited` listener callback and `stateExit` action), completion transitions and transition effects separately, checks bounded pre-final stability (`350 ms`), requires every part of the completion to come after every prerequisite in serial and concurrent releases, and checks bounded post-final count stability (`400 ms`).
+
+A child prerequisite is recorded by the entry action of the child's end state. An activity records its own end. Both are recorded when they happen, not when the test asks for them.
 
 ### Ordinary suite cases (pass on `e8ef0762`)
 
@@ -53,13 +55,15 @@ Separately, `AbstractState.entry` (`AbstractState.java:251-259`) comments out `.
 
 `AbstractStateMachineFactory.buildMachine` (`AbstractStateMachineFactory.java:608`) constructs `StateMachineState` without passing `stateData.getStateActions()`, and `StateMachineState` defines no constructor parameter for `stateActions`. Both hierarchical `parent("S2")` submachines and explicit `state("S2", submachine)` references produce a `StateMachineState` whose `getStateActions()` collection is empty. The configured parent `stateDo` activity never starts. At the same time, entering `S21` triggers the premature completion from D1 before either gate opens.
 
-In addition, `AbstractState.entry` (`AbstractState.java:250-269`) and `AbstractState.scheduleStateActions` (`AbstractState.java:464-496`) subscribe to child completion and state-action completion as separate unjoined streams. The strict D2 replays check startup, pre-release active `["S2", "S21"]`, both intermediate serial boundaries (`["S2", "S21"]` after activity return in activity-first; `["S2", "S22"]` after accepted `E_CHILD` while activity stays held in child-first), normal activity return (`Outcome.RELEASED`, `runs == 1`) and final causal single completion.
+In addition, `AbstractState.entry` (`AbstractState.java:250-269`) and `AbstractState.scheduleStateActions` (`AbstractState.java:464-496`) subscribe to child completion and state-action completion as separate unjoined streams. The strict D2 replays check startup, pre-release active `["S2", "S21"]`, both intermediate serial boundaries (`["S2", "S21"]` after activity return in activity-first; `["S2", "S22"]` after accepted `E_CHILD` while activity stays held in child-first), normal activity return (`Outcome.RELEASED`, `runs == 1`) and final ordered single completion.
 
 ### D3: Orthogonal composite state drops its configured parent activity and completes when regions finish
 
 `AbstractStateMachineFactory` (`AbstractStateMachineFactory.java:253`) and `ObjectStateMachineFactory.buildRegionStateInternal` (`ObjectStateMachineFactory.java:118`) construct `RegionState` without passing `stateData.getStateActions()`, and `RegionState` defines no constructor parameter for `stateActions`. The configured parent `stateDo` activity never starts. When both child regions reach their end states while the parent activity gate stays closed, `RegionState` immediately takes `S2 -> S3`.
 
-In addition, `AbstractState.entry` (`AbstractState.java:260-269`) subscribes `Flux.fromIterable(regions).flatMap(this::completionStateListenerSink).then(handleStateDoOnComplete(context))` independently from `scheduleStateActions` (`AbstractState.java:464-496`). The strict D3 replays enforce mandatory startup before `E_R1`, bounded settlement after activity return and after each non-final region, normal activity return and causal single completion; `orthogonalWithActivityReleaseRegionsFirstPrematureExitDiagnostic` separately demonstrates the premature exit to `["S3"]` after `E_R2` with the activity gate still closed.
+In addition, `AbstractState.entry` (`AbstractState.java:260-269`) subscribes `Flux.fromIterable(regions).flatMap(this::completionStateListenerSink).then(handleStateDoOnComplete(context))` independently from `scheduleStateActions` (`AbstractState.java:464-496`). The strict D3 replays enforce mandatory startup before `E_R1`, bounded settlement after activity return and after each non-final region, normal activity return and ordered single completion; `orthogonalWithActivityReleaseRegionsFirstPrematureExitDiagnostic` separately demonstrates the premature exit to `["S3"]` after `E_R2` with the activity gate still closed.
+
+D1 is tracked in #104. D2 and D3 are tracked in #103. The owner chose the compatible behavior in both tickets on 2026-12-26.
 
 ### Compatibility assessment (ADR 0001)
 
@@ -94,3 +98,12 @@ In addition, `AbstractState.entry` (`AbstractState.java:260-269`) subscribes `Fl
   1. `org.springframework.statemachine.action.StateDoActivityActionTests.testStateDoActionNotCancelledWithConfigTimeout()`: pre-existing `@Disabled("This test fails intermittently")`; activity timeout handling is explicitly out of scope for #58 (tracked in the sibling timeout ticket under #26).
   2. `org.springframework.statemachine.security.ActionSecurityTests.testActionExecutionAllowed()`: pre-existing class-level `@Disabled("TODO: REACTOR rethink security things")`; out of scope for #58.
   3. `org.springframework.statemachine.security.ActionSecurityTests.testActionExecutionDenied()`: pre-existing class-level `@Disabled("TODO: REACTOR rethink security things")`; out of scope for #58.
+
+## Planted faults
+
+Each fault was planted alone in `AbstractState` in an isolated copy, with the focused ordinary command.
+
+| Fault | Result |
+| --- | --- |
+| The parent completes after the first region ends | `4` of `12` failed, including the concurrent release |
+| The state completes before its activity runs | `2` of `12` failed |

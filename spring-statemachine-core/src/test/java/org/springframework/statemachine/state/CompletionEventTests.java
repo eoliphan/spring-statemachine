@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -117,14 +118,14 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			startBounded(machine);
 			assertThat(activeIds(machine)).containsExactly("S1");
 
-			sendAndRequireAccepted(machine, "E1", observer);
+			sendAndRequireAccepted(machine, "E1");
 			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
 				.as("simple stateDo activity must start on entering S2")
 				.isTrue();
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2"), SETTLE_WINDOW);
 
 			activity.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
-			assertSingleCompletionAfter(machine, observer, "activity-released");
+			assertSingleCompletion(machine, observer, "activity-finished");
 		} finally {
 			activity.releaseForCleanup();
 			stopBounded(machine);
@@ -141,7 +142,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			startBounded(machine);
 			assertThat(activeIds(machine)).containsExactly("S1");
 
-			sendAndRequireAccepted(machine, "E1", observer);
+			sendAndRequireAccepted(machine, "E1");
 			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
 				.as("parent stateDo activity must start on entering submachine state S2")
 				.isTrue();
@@ -150,8 +151,8 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			activity.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S21"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_CHILD", observer);
-			assertSingleCompletionAfter(machine, observer, "before-event:E_CHILD");
+			sendAndRequireAccepted(machine, "E_CHILD");
+			assertSingleCompletion(machine, observer, "child-end:S22", "activity-finished");
 		} finally {
 			activity.releaseForCleanup();
 			stopBounded(machine);
@@ -168,17 +169,17 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			startBounded(machine);
 			assertThat(activeIds(machine)).containsExactly("S1");
 
-			sendAndRequireAccepted(machine, "E1", observer);
+			sendAndRequireAccepted(machine, "E1");
 			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
 				.as("parent stateDo activity must start on entering submachine state S2")
 				.isTrue();
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S21"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_CHILD", observer);
+			sendAndRequireAccepted(machine, "E_CHILD");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S22"), SETTLE_WINDOW);
 
 			activity.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
-			assertSingleCompletionAfter(machine, observer, "activity-released");
+			assertSingleCompletion(machine, observer, "child-end:S22", "activity-finished");
 		} finally {
 			activity.releaseForCleanup();
 			stopBounded(machine);
@@ -195,7 +196,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			startBounded(machine);
 			assertThat(activeIds(machine)).containsExactly("S1");
 
-			sendAndRequireAccepted(machine, "E1", observer);
+			sendAndRequireAccepted(machine, "E1");
 			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
 				.as("parent stateDo activity must start on entering submachine state S2")
 				.isTrue();
@@ -203,9 +204,9 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 
 			runConcurrently(
 					activity::releaseForConcurrentRun,
-					() -> sendAndRequireAccepted(machine, "E_CHILD", observer));
+					() -> sendAndRequireAccepted(machine, "E_CHILD"));
 			activity.assertNormalReturn(BOUNDED_WAIT);
-			assertSingleCompletion(machine, observer);
+			assertSingleCompletion(machine, observer, "child-end:S22", "activity-finished");
 		} finally {
 			activity.releaseForCleanup();
 			stopBounded(machine);
@@ -221,11 +222,11 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			startBounded(machine);
 			assertThat(activeIds(machine)).containsExactly("S1");
 
-			sendAndRequireAccepted(machine, "E1", observer);
+			sendAndRequireAccepted(machine, "E1");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S21"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_CHILD", observer);
-			assertSingleCompletionAfter(machine, observer, "before-event:E_CHILD");
+			sendAndRequireAccepted(machine, "E_CHILD");
+			assertSingleCompletion(machine, observer, "child-end:S22");
 		} finally {
 			stopBounded(machine);
 		}
@@ -239,14 +240,14 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			startBounded(machine);
 			assertThat(activeIds(machine)).containsExactly("S1");
 
-			sendAndRequireAccepted(machine, "E1", observer);
+			sendAndRequireAccepted(machine, "E1");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_R1", observer);
+			sendAndRequireAccepted(machine, "E_R1");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_R2", observer);
-			assertSingleCompletionAfter(machine, observer, "before-event:E_R2");
+			sendAndRequireAccepted(machine, "E_R2");
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212");
 		} finally {
 			stopBounded(machine);
 		}
@@ -260,14 +261,14 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			startBounded(machine);
 			assertThat(activeIds(machine)).containsExactly("S1");
 
-			sendAndRequireAccepted(machine, "E1", observer);
+			sendAndRequireAccepted(machine, "E1");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_R2", observer);
+			sendAndRequireAccepted(machine, "E_R2");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S212"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_R1", observer);
-			assertSingleCompletionAfter(machine, observer, "before-event:E_R1");
+			sendAndRequireAccepted(machine, "E_R1");
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212");
 		} finally {
 			stopBounded(machine);
 		}
@@ -281,13 +282,13 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			startBounded(machine);
 			assertThat(activeIds(machine)).containsExactly("S1");
 
-			sendAndRequireAccepted(machine, "E1", observer);
+			sendAndRequireAccepted(machine, "E1");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
 
 			runConcurrently(
-					() -> sendAndRequireAccepted(machine, "E_R1", observer),
-					() -> sendAndRequireAccepted(machine, "E_R2", observer));
-			assertSingleCompletion(machine, observer);
+					() -> sendAndRequireAccepted(machine, "E_R1"),
+					() -> sendAndRequireAccepted(machine, "E_R2"));
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212");
 		} finally {
 			stopBounded(machine);
 		}
@@ -301,16 +302,16 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			startBounded(machine);
 			assertThat(activeIds(machine)).containsExactly("S1");
 
-			sendAndRequireAccepted(machine, "E1", observer);
+			sendAndRequireAccepted(machine, "E1");
 			awaitActiveIds(machine, List.of("S2", "S201", "S211"));
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_R1", observer);
+			sendAndRequireAccepted(machine, "E_R1");
 			awaitActiveIds(machine, List.of("S2", "S202", "S211"));
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_R2", observer);
-			assertSingleCompletionAfter(machine, observer, "before-event:E_R2");
+			sendAndRequireAccepted(machine, "E_R2");
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212");
 		} finally {
 			stopBounded(machine);
 		}
@@ -326,7 +327,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			startBounded(machine);
 			assertThat(activeIds(machine)).containsExactly("S1");
 
-			sendAndRequireAccepted(machine, "E1", observer);
+			sendAndRequireAccepted(machine, "E1");
 			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
 				.as("parent stateDo activity must start on entering orthogonal state S2")
 				.isTrue();
@@ -335,11 +336,11 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			activity.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_R1", observer);
+			sendAndRequireAccepted(machine, "E_R1");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_R2", observer);
-			assertSingleCompletionAfter(machine, observer, "before-event:E_R2");
+			sendAndRequireAccepted(machine, "E_R2");
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212", "activity-finished");
 		} finally {
 			activity.releaseForCleanup();
 			stopBounded(machine);
@@ -356,20 +357,20 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			startBounded(machine);
 			assertThat(activeIds(machine)).containsExactly("S1");
 
-			sendAndRequireAccepted(machine, "E1", observer);
+			sendAndRequireAccepted(machine, "E1");
 			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
 				.as("parent stateDo activity must start on entering orthogonal state S2")
 				.isTrue();
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_R1", observer);
+			sendAndRequireAccepted(machine, "E_R1");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_R2", observer);
+			sendAndRequireAccepted(machine, "E_R2");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S212"), SETTLE_WINDOW);
 
 			activity.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
-			assertSingleCompletionAfter(machine, observer, "activity-released");
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212", "activity-finished");
 		} finally {
 			activity.releaseForCleanup();
 			stopBounded(machine);
@@ -386,13 +387,13 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			startBounded(machine);
 			assertThat(activeIds(machine)).containsExactly("S1");
 
-			sendAndRequireAccepted(machine, "E1", observer);
+			sendAndRequireAccepted(machine, "E1");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_R1", observer);
+			sendAndRequireAccepted(machine, "E_R1");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_R2", observer);
+			sendAndRequireAccepted(machine, "E_R2");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S212"), SETTLE_WINDOW);
 		} finally {
 			activity.releaseForCleanup();
@@ -410,20 +411,20 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			startBounded(machine);
 			assertThat(activeIds(machine)).containsExactly("S1");
 
-			sendAndRequireAccepted(machine, "E1", observer);
+			sendAndRequireAccepted(machine, "E1");
 			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
 				.as("parent stateDo activity must start on entering orthogonal state S2")
 				.isTrue();
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
 
-			sendAndRequireAccepted(machine, "E_R1", observer);
+			sendAndRequireAccepted(machine, "E_R1");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
 
 			runConcurrently(
 					activity::releaseForConcurrentRun,
-					() -> sendAndRequireAccepted(machine, "E_R2", observer));
+					() -> sendAndRequireAccepted(machine, "E_R2"));
 			activity.assertNormalReturn(BOUNDED_WAIT);
-			assertSingleCompletion(machine, observer);
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212", "activity-finished");
 		} finally {
 			activity.releaseForCleanup();
 			stopBounded(machine);
@@ -471,7 +472,8 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			.withStates()
 				.parent("S2")
 				.initial("S21")
-				.end("S22");
+				.end("S22")
+				.stateEntry("S22", context -> observer.recordTimeline("child-end:S22"));
 		builder.configureTransitions()
 			.withExternal()
 				.source("S1")
@@ -513,11 +515,13 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 				.parent("S2")
 				.initial("S201")
 				.end("S202")
+				.stateEntry("S202", context -> observer.recordTimeline("child-end:S202"))
 				.and()
 			.withStates()
 				.parent("S2")
 				.initial("S211")
-				.end("S212");
+				.end("S212")
+				.stateEntry("S212", context -> observer.recordTimeline("child-end:S212"));
 		builder.configureTransitions()
 			.withExternal()
 				.source("S1")
@@ -552,13 +556,11 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 	}
 
 	private static List<ResultType> sendAndRequireAccepted(
-			StateMachine<String, String> machine, String event, CompletionObserver observer) {
-		observer.recordTimeline("before-event:" + event);
+			StateMachine<String, String> machine, String event) {
 		List<ResultType> results = machine.sendEvent(Mono.just(MessageBuilder.withPayload(event).build()))
 			.concatMap(result -> result.complete().thenReturn(result.getResultType()))
 			.collectList()
 			.block(BOUNDED_WAIT);
-		observer.recordTimeline("after-event:" + event);
 		assertThat(results)
 			.as("event %s must be accepted by at least one region", event)
 			.isNotNull()
@@ -592,8 +594,13 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			assertActiveParentWithoutCompletion(machine, observer, expectedIds));
 	}
 
-	private static void assertSingleCompletion(StateMachine<String, String> machine, CompletionObserver observer)
-			throws InterruptedException {
+	/**
+	 * Requires one completion, and requires every part of it to come after every prerequisite. A child prerequisite is
+	 * recorded by the entry action of its end state, and an activity records its own end. Both are therefore recorded
+	 * when they happen, also when the test releases them concurrently.
+	 */
+	private static void assertSingleCompletion(StateMachine<String, String> machine, CompletionObserver observer,
+			String... prerequisites) throws InterruptedException {
 		assertThat(observer.awaitTargetEntered(BOUNDED_WAIT)).isTrue();
 		await().pollInterval(POLL_INTERVAL).during(STABILITY_WINDOW).atMost(BOUNDED_WAIT).untilAsserted(() -> {
 			assertThat(activeIds(machine)).containsExactly("S3");
@@ -602,24 +609,15 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			assertThat(observer.completionTransitions()).isEqualTo(1);
 			assertThat(observer.transitionEffects()).isEqualTo(1);
 		});
-	}
-
-	private static void assertSingleCompletionAfter(
-			StateMachine<String, String> machine, CompletionObserver observer, String finalReleaseMilestone)
-			throws InterruptedException {
-		assertSingleCompletion(machine, observer);
 		List<String> timeline = observer.timeline();
-		int releaseIndex = timeline.indexOf(finalReleaseMilestone);
-		assertThat(releaseIndex)
-			.as("timeline %s must record final release %s", timeline, finalReleaseMilestone)
-			.isGreaterThanOrEqualTo(0);
-		for (String completionEvent : List.of("parent-exit", "parent-exit-action", "completion-transition",
-				"transition-effect", "target-entered")) {
-			int completionIndex = timeline.indexOf(completionEvent);
-			assertThat(completionIndex)
-				.as("%s must occur strictly after %s in timeline %s", completionEvent, finalReleaseMilestone, timeline)
-				.isGreaterThan(releaseIndex);
-		}
+		List<String> completion = List.of("parent-exit", "parent-exit-action", "completion-transition",
+				"transition-effect", "target-entered");
+		assertThat(timeline).as("each step happens once").doesNotHaveDuplicates()
+			.contains(prerequisites).containsAll(completion);
+		int lastPrerequisite = Stream.of(prerequisites).mapToInt(timeline::indexOf).max().orElseThrow();
+		int firstCompletion = completion.stream().mapToInt(timeline::indexOf).min().orElseThrow();
+		assertThat(firstCompletion).as("completion starts after every prerequisite in %s", timeline)
+			.isGreaterThan(lastPrerequisite);
 	}
 
 	private static void runConcurrently(Runnable first, Runnable second) throws Exception {
@@ -706,7 +704,6 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			assertThat(outcome.get())
 				.as("activity must still be waiting on its gate before concurrent release")
 				.isEqualTo(ActivityOutcome.PENDING);
-			observer.recordTimeline("activity-released");
 			releaseRequested.set(true);
 			release.countDown();
 		}
@@ -715,7 +712,6 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			assertThat(outcome.get())
 				.as("activity must still be waiting on its gate before release")
 				.isEqualTo(ActivityOutcome.PENDING);
-			observer.recordTimeline("activity-released");
 			releaseRequested.set(true);
 			release.countDown();
 			assertNormalReturn(timeout);
