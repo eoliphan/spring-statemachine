@@ -15,8 +15,13 @@
  */
 package org.springframework.statemachine.data.redis;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
 import org.junit.jupiter.api.Tag;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.statemachine.StateMachineContext;
 import org.springframework.statemachine.data.AcquisitionContract;
 import org.springframework.statemachine.persist.StateMachineRuntimePersister;
@@ -48,5 +53,21 @@ class RedisAcquisitionContractTests extends AcquisitionContract {
 				context.getBean(RedisStateMachineRepository.class).deleteAllById(java.util.List.of(id, other));
 			}
 		}
+	}
+
+	@Override
+	protected List<String> actualStoredKeys() {
+		var entities = new ArrayList<RedisRepositoryStateMachine>();
+		context.getBean(RedisStateMachineRepository.class).findAllById(List.of(id, other)).forEach(entities::add);
+		entities.sort(Comparator.comparing(RedisRepositoryStateMachine::getId));
+		var redisTemplate = context.getBean(StringRedisTemplate.class);
+		return entities.stream()
+				.map(e -> {
+					String redisKey = "RedisRepositoryStateMachine:" + e.getId();
+					boolean exists = Boolean.TRUE.equals(redisTemplate.hasKey(redisKey));
+					return redisKey + "(exists=" + exists + ",id=" + e.getId()
+							+ ",machineId=" + e.getMachineId() + ",state=" + e.getState() + ")";
+				})
+				.toList();
 	}
 }

@@ -16,7 +16,9 @@
 package org.springframework.statemachine.data;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 
 import org.springframework.statemachine.StateMachineContext;
 import org.springframework.statemachine.persist.AbstractPersistingStateMachineInterceptor;
@@ -35,6 +37,16 @@ class MemoryAcquisitionContractTests extends AcquisitionContract {
 	@Override
 	protected void closeStore() {
 		records.clear();
+	}
+
+	@Override
+	protected List<String> actualStoredKeys() {
+		return new TreeSet<>(records.keySet()).stream()
+				.map(key -> {
+					var ctx = records.get(key);
+					return "memory:" + key + "(machineId=" + ctx.getId() + ",state=" + ctx.getState() + ")";
+				})
+				.toList();
 	}
 
 	private class Store extends AbstractPersistingStateMachineInterceptor<String, String, String>

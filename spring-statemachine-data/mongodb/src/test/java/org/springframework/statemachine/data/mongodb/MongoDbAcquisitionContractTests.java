@@ -15,6 +15,10 @@
  */
 package org.springframework.statemachine.data.mongodb;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
 import org.junit.jupiter.api.Tag;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.statemachine.StateMachineContext;
@@ -48,5 +52,16 @@ class MongoDbAcquisitionContractTests extends AcquisitionContract {
 				context.getBean(MongoDbStateMachineRepository.class).deleteAllById(java.util.List.of(id, other));
 			}
 		}
+	}
+
+	@Override
+	protected List<String> actualStoredKeys() {
+		var entities = new ArrayList<MongoDbRepositoryStateMachine>();
+		context.getBean(MongoDbStateMachineRepository.class).findAllById(List.of(id, other)).forEach(entities::add);
+		entities.sort(Comparator.comparing(MongoDbRepositoryStateMachine::getId));
+		return entities.stream()
+				.map(e -> "MongoDbRepositoryStateMachine._id=" + e.getId()
+						+ "(machineId=" + e.getMachineId() + ",state=" + e.getState() + ")")
+				.toList();
 	}
 }

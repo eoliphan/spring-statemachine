@@ -15,6 +15,10 @@
  */
 package org.springframework.statemachine.data.jpa;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.statemachine.StateMachineContext;
 import org.springframework.statemachine.data.AcquisitionContract;
@@ -45,5 +49,22 @@ class JpaAcquisitionContractTests extends AcquisitionContract {
 				context.getBean(JpaStateMachineRepository.class).deleteAllById(java.util.List.of(id, other));
 			}
 		}
+	}
+
+	@Override
+	protected List<String> actualStoredKeys() {
+		var entities = new ArrayList<JpaRepositoryStateMachine>();
+		context.getBean(JpaStateMachineRepository.class).findAllById(List.of(id, other)).forEach(entities::add);
+		entities.sort(Comparator.comparing(JpaRepositoryStateMachine::getMachineId));
+		return entities.stream()
+				.map(e -> "state_machine.machine_id=" + e.getMachineId() + "(state=" + e.getState() + ")")
+				.toList();
+	}
+
+	@Override
+	protected boolean honorsDistinctContextKey() {
+		// JpaRepositoryStateMachinePersist.build ignores contextObj and keys by context.getId();
+		// strict distinct-key isolation for JPA is verified in isolated Replay 6 (#54).
+		return false;
 	}
 }
