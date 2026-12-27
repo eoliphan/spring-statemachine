@@ -6,8 +6,12 @@
 //   GLOSSARY, Deferral precedence: acceptance by a parallel region takes precedence over
 //   deferral in a peer, leaving no deferred copy for later replay.
 //
-// Three designs share the same receipt, queue and recall steps:
+// A region that defers on receipt gives way to any peer that accepts. A region that accepted and
+// then kept the event at dispatch gives way only to a peer that acted on its own acceptance.
+//
+// The designs share the same receipt, queue and recall steps:
 //   step       regions share the outcome of one occurrence (proposed)
+//   lateStep   the same rule, but copies are not removed at once
 //   localStep  the region keeps the event and asks nobody (the obvious repair)
 //   todayStep  the region drops the event (behaviour at b7a03543)
 module deferral {
@@ -19,12 +23,14 @@ module deferral {
   // One occurrence as one region sees it.
   //   unseen -> accepted -> queued -> running -> acted
   //   held: in the defer list.  dropped: discarded in a deferring state.
-  //   cancelled: copy removed because a peer acted on its own acceptance.
+  //   cancelled: copy removed because a peer took the occurrence over.
   type Copy = {
     status: str,
     recallItems: int,   // recall items that wait in the queue of the region
     acts: int,          // times the effect ran in this region
     viaRecall: bool,    // the effect came from the defer list
+    accepted: bool,     // the region accepted it on receipt
+    owed: bool,         // the region met it in a deferring state, whatever the design then did
   }
 
   pure val REGIONS: Set[Region] = Set(1, 2)
@@ -41,24 +47,30 @@ module deferral {
   pure def withStatus(c: Copy, s: str): Copy = { ...c, status: s }
   pure def actFresh(c: Copy): Copy = { ...c, status: "acted", acts: c.acts + 1 }
   pure def actRecalled(c: Copy): Copy =
-    { status: "acted", acts: c.acts + 1, viaRecall: true, recallItems: c.recallItems - 1 }
+    { ...c, status: "acted", acts: c.acts + 1, viaRecall: true, recallItems: c.recallItems - 1 }
 
-  // A held copy may act only when every peer is finished with its own acceptance and none acted
-  // on it. Both facts are final once true, so reading them needs no lock across regions.
-  def peersYield(r: Region, o: Occ): bool = peers(r).forall(p => {
-    val c = copies.get((p, o))
-    and {
-      not(FRESH.contains(c.status)),
-      not(c.status == "acted" and not(c.viaRecall)),
-    }
+  def actedFresh(r: Region, o: Occ): bool =
+    copies.get((r, o)).status == "acted" and not(copies.get((r, o)).viaRecall)
+
+  // A peer acted on its own acceptance, or it accepted what this region only deferred.
+  def takenOver(r: Region, o: Occ): bool = peers(r).exists(p => or {
+    actedFresh(p, o),
+    copies.get((p, o)).accepted and not(copies.get((r, o)).accepted),
   })
+
+  // A held copy may act only when every peer is finished with its own acceptance and none took
+  // over. Both facts are final once true, so reading them needs no lock across regions.
+  def peersYield(r: Region, o: Occ): bool = and {
+    peers(r).forall(p => not(FRESH.contains(copies.get((p, o)).status))),
+    not(takenOver(r, o)),
+  }
 
   action init = {
     nondet start = REGIONS.setOfMaps(CONFS).oneOf()
     all {
       conf' = start,
       copies' = tuples(REGIONS, OCCS).mapBy(_ =>
-        { status: "unseen", recallItems: 0, acts: 0, viaRecall: false }),
+        { status: "unseen", recallItems: 0, acts: 0, viaRecall: false, accepted: false, owed: false }),
     }
   }
 
@@ -74,13 +86,28 @@ module deferral {
   }
 
   // The region decides ACCEPTED, DEFERRED or DENIED. Regions decide at different times.
-  action receive(r: Region, o: Occ): bool = all {
-    copies.get((r, o)).status == "unseen",
-    copies' = copies.setBy((r, o), c => withStatus(c,
-      if (conf.get(r) == "handles") "accepted"
-      else if (conf.get(r) == "defers") "held"
-      else "denied")),
-    conf' = conf,
+  // With cancel, acceptance and deferral of one occurrence never leave a deferred copy.
+  action receive(r: Region, o: Occ, cancel: bool): bool = {
+    val here = conf.get(r)
+    all {
+      copies.get((r, o)).status == "unseen",
+      copies' = copies.keys().mapBy(k => {
+        val c = copies.get(k)
+        if (k == (r, o)) { ...c,
+          status:
+            if (here == "handles") "accepted"
+            else if (here == "ignores") "denied"
+            else if (cancel and takenOver(r, o)) "cancelled"
+            else "held",
+          accepted: here == "handles",
+          owed: here == "defers",
+        }
+        else if (cancel and here == "handles" and k._2 == o and c.status == "held" and not(c.accepted))
+          withStatus(c, "cancelled")
+        else c
+      }),
+      conf' = conf,
+    }
   }
 
   // The executor checks the state again when it queues the event.
@@ -91,13 +118,17 @@ module deferral {
     conf' = conf,
   }
 
-  action dispatch(r: Region, o: Occ, whenDeferring: str): bool = all {
+  action dispatch(r: Region, o: Occ, whenDeferring: str, cancel: bool): bool = all {
     idle(r),
     copies.get((r, o)).status == "queued",
-    copies' = copies.setBy((r, o), c => withStatus(c,
-      if (conf.get(r) == "handles") "running"
-      else if (conf.get(r) == "defers") whenDeferring
-      else "discarded")),
+    copies' = copies.setBy((r, o), c => { ...c,
+      status:
+        if (conf.get(r) == "handles") "running"
+        else if (conf.get(r) == "ignores") "discarded"
+        else if (cancel and takenOver(r, o)) "cancelled"
+        else whenDeferring,
+      owed: conf.get(r) == "defers",
+    }),
     conf' = conf,
   }
 
@@ -139,9 +170,9 @@ module deferral {
     conf' = conf,
   }
 
-  action common(r: Region, o: Occ, c: Conf): bool = any {
+  action common(r: Region, o: Occ, c: Conf, cancel: bool): bool = any {
     move(r, c),
-    receive(r, o),
+    receive(r, o, cancel),
     enqueue(r, o),
     recall(r, o),
   }
@@ -150,28 +181,36 @@ module deferral {
     nondet r = REGIONS.oneOf()
     nondet o = OCCS.oneOf()
     nondet c = CONFS.oneOf()
-    any { common(r, o, c), dispatch(r, o, "held"), finish(r, o, true), dispatchRecalled(r, o, true) }
+    any { common(r, o, c, true), dispatch(r, o, "held", true), finish(r, o, true), dispatchRecalled(r, o, true) }
+  }
+
+  // Removal is not atomic across regions: a stale copy can stay, but it must not act.
+  action lateStep = {
+    nondet r = REGIONS.oneOf()
+    nondet o = OCCS.oneOf()
+    nondet c = CONFS.oneOf()
+    any { common(r, o, c, false), dispatch(r, o, "held", false), finish(r, o, false), dispatchRecalled(r, o, true) }
   }
 
   action localStep = {
     nondet r = REGIONS.oneOf()
     nondet o = OCCS.oneOf()
     nondet c = CONFS.oneOf()
-    any { common(r, o, c), dispatch(r, o, "held"), finish(r, o, false), dispatchRecalled(r, o, false) }
+    any { common(r, o, c, true), dispatch(r, o, "held", false), finish(r, o, false), dispatchRecalled(r, o, false) }
   }
 
   action todayStep = {
     nondet r = REGIONS.oneOf()
     nondet o = OCCS.oneOf()
     nondet c = CONFS.oneOf()
-    any { common(r, o, c), dispatch(r, o, "dropped"), finish(r, o, false), dispatchRecalled(r, o, false) }
+    any { common(r, o, c, true), dispatch(r, o, "dropped", false), finish(r, o, false), dispatchRecalled(r, o, false) }
   }
 
   action unclaimedStep = {
     nondet r = REGIONS.oneOf()
     nondet o = OCCS.oneOf()
     nondet c = CONFS.oneOf()
-    any { common(r, o, c), dispatch(r, o, "held"), finish(r, o, true), dispatchUnclaimed(r, o) }
+    any { common(r, o, c, true), dispatch(r, o, "held", true), finish(r, o, true), dispatchUnclaimed(r, o) }
   }
 
   // --- Safety ---
@@ -179,22 +218,20 @@ module deferral {
   // An occurrence takes effect at most once in each region.
   val actsAtMostOnce = copies.keys().forall(k => copies.get(k).acts <= 1)
 
-  def open(o: Occ): bool = REGIONS.exists(r =>
-    FRESH.contains(copies.get((r, o)).status) or copies.get((r, o)).status == "held")
-  def actedSomewhere(o: Occ): bool = REGIONS.exists(r => copies.get((r, o)).acts > 0)
-
-  // A deferring region never gives up an occurrence that nobody acted on.
-  val noLossWhileDeferring = OCCS.forall(o => or {
-    open(o),
-    actedSomewhere(o),
-    REGIONS.forall(r => not(Set("dropped", "cancelled").contains(copies.get((r, o)).status))),
+  // A region that met an occurrence in a deferring state keeps it until it acts or a peer takes over.
+  val keptUntilResolved = copies.keys().forall(k => copies.get(k).owed implies or {
+    copies.get(k).status == "held",
+    copies.get(k).acts > 0,
+    copies.get(k).status == "cancelled" and takenOver(k._1, k._2),
   })
 
-  // A deferred copy never acts when a peer acted on its own acceptance, before or after it.
-  val noReplayAfterPeerAcceptance = OCCS.forall(o => not(and {
-    REGIONS.exists(r => copies.get((r, o)).acts > 0 and copies.get((r, o)).viaRecall),
-    REGIONS.exists(r => copies.get((r, o)).acts > 0 and not(copies.get((r, o)).viaRecall)),
-  }))
+  // A deferred copy never acts when a peer took the occurrence over, before or after it.
+  val noReplayAfterPeerAcceptance = copies.keys().forall(k =>
+    copies.get(k).viaRecall implies not(takenOver(k._1, k._2)))
+
+  // Acceptance leaves no deferred copy behind. lateStep does not promise this.
+  val noCopyAfterPeerAcceptance = copies.keys().forall(k =>
+    copies.get(k).status == "held" implies not(takenOver(k._1, k._2)))
 
   // --- Witnesses ---
 
@@ -205,16 +242,18 @@ module deferral {
     copies.get((r, o)).acts > 0 and copies.get((r, o)).viaRecall))
   val peerCancelsCopy = OCCS.exists(o => REGIONS.exists(r =>
     copies.get((r, o)).status == "cancelled"))
+  // Two regions that both kept the occurrence each answer it once.
+  val bothRegionsRecall = OCCS.exists(o => REGIONS.forall(r => copies.get((r, o)).viaRecall))
   // Each region may answer the same occurrence once.
   val bothRegionsAct = OCCS.exists(o => REGIONS.forall(r => copies.get((r, o)).acts > 0))
 
-  // --- Inductive invariant for step: carries the three safety properties to every depth ---
+  // --- Inductive invariant for step: carries the four safety properties to every depth ---
 
   pure val STATUSES: Set[str] = Set("unseen", "accepted", "queued", "running", "acted",
     "held", "discarded", "denied", "cancelled")
   pure val COPIES: Set[Copy] =
-    tuples(STATUSES, 0.to(MAX_RECALL_ITEMS), Set(0, 1), Set(false, true)).map(t =>
-      { status: t._1, recallItems: t._2, acts: t._3, viaRecall: t._4 })
+    tuples(STATUSES, 0.to(MAX_RECALL_ITEMS), Set(0, 1), Set(false, true), Set(false, true), Set(false, true)).map(t =>
+      { status: t._1, recallItems: t._2, acts: t._3, viaRecall: t._4, accepted: t._5, owed: t._6 })
 
   val typeOK = and {
     conf.in(REGIONS.setOfMaps(CONFS)),
@@ -229,8 +268,12 @@ module deferral {
         c.acts == 1 iff c.status == "acted",
         c.viaRecall implies c.status == "acted",
         c.recallItems > 0 implies not(FRESH.contains(c.status)),
-        c.status == "cancelled" implies peers(r).exists(p =>
-          copies.get((p, o)).status == "acted" and not(copies.get((p, o)).viaRecall)),
+        c.status == "unseen" implies not(c.accepted),
+        Set("accepted", "queued", "running").contains(c.status) implies c.accepted,
+        actedFresh(r, o) implies c.accepted,
+        c.owed iff or { Set("held", "cancelled").contains(c.status), c.viaRecall },
+        c.status == "cancelled" implies takenOver(r, o),
+        c.status == "held" implies not(takenOver(r, o)),
         c.viaRecall implies peersYield(r, o),
       }
     })),

@@ -45,20 +45,28 @@ Only the sibling loss has been reproduced here in Java. The other two are design
 ```sh
 quint typecheck models/deferral.qnt
 quint test models/deferral_test.qnt
-quint verify models/deferral.qnt --inductive-invariant=inductive --invariants actsAtMostOnce noLossWhileDeferring noReplayAfterPeerAcceptance
+quint verify models/deferral.qnt --inductive-invariant=inductive --invariants actsAtMostOnce keptUntilResolved noReplayAfterPeerAcceptance noCopyAfterPeerAcceptance
 ```
 
-Two parallel regions receive two events with equal content. Receipt, queueing, dispatch, effect and recall are separate steps, and a region can change state between them. The third command needs Java. It proves the three properties for `step` at every depth of this model. It took 7 seconds.
+Two parallel regions receive two events with equal content. Receipt, queueing, dispatch, effect and recall are separate steps, and a region can change state between them. The third command needs Java. It proves the four properties for `step` at every depth of this model. It took 12 seconds.
 
-`step` is the proposed rule: a region acts on a kept event only after every other region has finished with its own acceptance and none acted. The other designs fail:
+`step` is the proposed rule. It has two cases:
+
+- A region defers the event on receipt. Its copy gives way to any region that accepts the event, even if that region later discards it.
+- A region accepts the event and keeps it at dispatch. Its copy gives way only to a region that acts on its own acceptance. It waits until every other region has finished with the event.
+
+If both regions keep the event, each answers it once.
 
 | Option for `quint verify --max-steps=8` | Result |
 | --- | --- |
-| `--step=todayStep --invariant=noLossWhileDeferring` | The region drops the event and nobody acts on it. |
-| `--step=localStep --invariant=noReplayAfterPeerAcceptance` | One region acts, then the other replays its copy. |
-| `--step=unclaimedStep --invariant=actsAtMostOnce` | Repeated recall items act twice, as before #41. |
+| `--step=todayStep --invariant=keptUntilResolved` | Fails: the region drops an event that it had to keep. |
+| `--step=localStep --invariant=noReplayAfterPeerAcceptance` | Fails: a kept copy acts although another region took the event over. |
+| `--step=unclaimedStep --invariant=actsAtMostOnce` | Fails: repeated recall items act twice, as before #41. |
+| `--step=lateStep --invariants actsAtMostOnce keptUntilResolved noReplayAfterPeerAcceptance` | No violation in 8 steps (about 7 minutes). The first three properties do not need removal of the copy in the same step. |
 
-`deferral_test.qnt` has exact schedules to replay in Java. The model leaves out timers, saving, restarts, errors, guards, nested deferral and queue order. It assumes that a region handles one queue item at a time. It does not show that an event eventually acts, and it does not establish Java correctness.
+The shortest `localStep` failure starts from a region that only defers on receipt. `localRepairReplaysAfterPeerTest` has the case that the local repair adds, where both regions accept first.
+
+`deferral_test.qnt` has exact schedules to replay in Java. The model leaves out timers, saving, restarts, errors, guards, nested deferral and queue order. It also leaves out the discard of a recalled event that the new state does not handle. It allows a recall without a new accepted event. It assumes that a region handles one queue item at a time. It does not show that an event eventually acts, and it does not establish Java correctness.
 
 `deferral.fm-claim.json` records the checked model hash, the properties and the verdict.
 
