@@ -22,9 +22,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Collectors;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
@@ -274,17 +276,52 @@ class CompleteSnapshotRollbackTests {
 		assertThat(activeIds(harness.machine)).containsExactly("S3");
 	}
 
-	private static void assertSupportedReusedProbe(ProbeResult probe, String expectedOrderId) {
-		assertThat(probe.activeAfterRestore()).containsExactly("S1");
-		assertThat(probe.restoreActionCounts()).isEmpty();
+	/**
+	 * One path that the model allows after the restore: the active states and entry actions of the history re-entry,
+	 * then of the next event. {@code initialEntries} are initial states on the way to another target. Their entry
+	 * actions may also run once. Whether that is allowed is an open question of the #54 replays.
+	 */
+	private record Path(Set<String> reentered, Set<String> entries, Set<String> initialEntries, Set<String> next,
+			String nextEntry) {
+
+		boolean matches(ProbeResult probe) {
+			var actions = new TreeMap<>(probe.reenterActionCounts());
+			initialEntries.forEach(state -> actions.remove(state, 1));
+			return Set.copyOf(probe.activeAfterReenter()).equals(reentered) && actions.equals(once(entries))
+					&& Set.copyOf(probe.activeAfterNextEvent()).equals(next)
+					&& probe.nextEventActionCounts().equals(once(Set.of(nextEntry)));
+		}
+
+		private static Map<String, Integer> once(Set<String> states) {
+			return states.stream().collect(Collectors.toMap(state -> state, state -> 1));
+		}
+	}
+
+	private static final Path H2_S21 = new Path(Set.of("S2", "S21"), Set.of("S2", "S21"), Set.of(),
+			Set.of("S2", "S21_DONE"), "S21_DONE");
+	private static final Path H2_S22 = new Path(Set.of("S2", "S22"), Set.of("S2", "S22"), Set.of("S21"),
+			Set.of("S2", "S22_DONE"), "S22_DONE");
+	private static final Path H2_S2A = new Path(Set.of("S2", "S2A"), Set.of("S2", "S2A"), Set.of("S21"),
+			Set.of("S2", "S2A_DONE"), "S2A_DONE");
+	private static final Path H2_DEFAULT = new Path(Set.of("S2", "S2_DEFAULT"), Set.of("S2", "S2_DEFAULT"),
+			Set.of("S21"), Set.of("S2", "S2_DEFAULT_DONE"), "S2_DEFAULT_DONE");
+	private static final Path H2_DEEP_S232 = new Path(Set.of("S2", "S23", "S232"), Set.of("S2", "S23", "S232"),
+			Set.of("S21", "S231"), Set.of("S2", "S23", "S232_DONE"), "S232_DONE");
+	private static final Path H23_S231 = new Path(Set.of("S2", "S23", "S231"), Set.of("S23", "S231"), Set.of(),
+			Set.of("S2", "S23", "S231_DONE"), "S231_DONE");
+	private static final Path H23_S232 = new Path(Set.of("S2", "S23", "S232"), Set.of("S23", "S232"), Set.of("S231"),
+			Set.of("S2", "S23", "S232_DONE"), "S232_DONE");
+
+	/**
+	 * A reused machine must follow the restored record. It may instead follow the later history: that is the
+	 * discrepancy of the #54 replays, and this check does not call it correct. Every other result fails.
+	 */
+	private static void assertReusedProbe(ProbeResult probe, String expectedOrderId, Path restored, Path later) {
 		assertThat(probe.orderPayloadAfterRestore()).isEqualTo(expectedOrderId);
 		assertThat(probe.reenterResults()).contains(ResultType.ACCEPTED);
 		assertThat(probe.nextEventResults()).contains(ResultType.ACCEPTED);
-		assertThat(probe.nextEventActionCounts()).hasSize(1);
-		assertThat(probe.nextEventActionCounts().values()).containsExactly(1);
-		String doneLeaf = probe.nextEventActionCounts().keySet().iterator().next();
-		assertThat(doneLeaf).endsWith("_DONE");
-		assertThat(probe.activeAfterNextEvent()).contains(doneLeaf);
+		assertThat(restored.matches(probe) || later.matches(probe))
+				.as("%s follows %s or %s", probe, restored, later).isTrue();
 	}
 
 	private ProbeResult restoreAndProbe(StateMachinePersister<String, String, String> persister,
@@ -431,8 +468,8 @@ class CompleteSnapshotRollbackTests {
 
 			// Restore-time and event-acceptance invariants on reused machines (never assert retained S22/S232
 			// as expected; grouped reused == fresh checks live in the isolated #54 replay).
-			assertSupportedReusedProbe(reusedH2, fixture.logicalMachine());
-			assertSupportedReusedProbe(reusedH23, fixture.logicalMachine());
+			assertReusedProbe(reusedH2, fixture.logicalMachine(), H2_S21, H2_S22);
+			assertReusedProbe(reusedH23, fixture.logicalMachine(), H23_S231, H23_S232);
 		} finally {
 			for (var h : List.of(origin, preRollbackControlH2, preRollbackControlH23,
 					freshForH2, reusedForH2, freshForGrandchild, reusedForGrandchild)) {
@@ -485,12 +522,12 @@ class CompleteSnapshotRollbackTests {
 			assertThat(freshProbe.activeAfterReenter()).containsExactlyInAnyOrder("S2", "S2_DEFAULT");
 			// Selected path entries S2 and S2_DEFAULT must each fire once; exact selected-path exclusion
 			// of extra S21=1 lives in the isolated #54 replay.
-			assertThat(freshProbe.reenterActionCounts()).containsEntry("S2", 1).containsEntry("S2_DEFAULT", 1);
+			assertThat(H2_DEFAULT.matches(freshProbe)).as("%s", freshProbe).isTrue();
 			assertThat(freshProbe.nextEventResults()).contains(ResultType.ACCEPTED);
 			assertThat(freshProbe.activeAfterNextEvent()).containsExactlyInAnyOrder("S2", "S2_DEFAULT_DONE");
 			assertThat(freshProbe.nextEventActionCounts()).isEqualTo(Map.of("S2_DEFAULT_DONE", 1));
 
-			assertSupportedReusedProbe(reusedProbe, fixture.logicalMachine());
+			assertReusedProbe(reusedProbe, fixture.logicalMachine(), H2_DEFAULT, H2_S22);
 		} finally {
 			for (var h : List.of(origin, preRollbackControl, fresh, reused)) {
 				h.machine.stopReactively().block();
@@ -545,7 +582,7 @@ class CompleteSnapshotRollbackTests {
 			assertThat(freshProbe.activeAfterNextEvent()).containsExactlyInAnyOrder("S2", "S21_DONE");
 			assertThat(freshProbe.nextEventActionCounts()).isEqualTo(Map.of("S21_DONE", 1));
 
-			assertSupportedReusedProbe(reusedProbe, fixture.logicalMachine());
+			assertReusedProbe(reusedProbe, fixture.logicalMachine(), H2_S21, H2_DEEP_S232);
 		} finally {
 			for (var h : List.of(origin, preRollbackControl, fresh, reused)) {
 				h.machine.stopReactively().block();
@@ -628,7 +665,7 @@ class CompleteSnapshotRollbackTests {
 			assertThat(freshH2Probe.orderPayloadAfterRestore()).isEqualTo(fixture.logicalMachine());
 			assertThat(freshH2Probe.reenterResults()).contains(ResultType.ACCEPTED);
 			assertThat(freshH2Probe.activeAfterReenter()).containsExactlyInAnyOrder("S2", "S2A");
-			assertThat(freshH2Probe.reenterActionCounts()).containsEntry("S2", 1).containsEntry("S2A", 1);
+			assertThat(H2_S2A.matches(freshH2Probe)).as("%s", freshH2Probe).isTrue();
 			assertThat(freshH2Probe.nextEventResults()).contains(ResultType.ACCEPTED);
 			assertThat(freshH2Probe.activeAfterNextEvent()).containsExactlyInAnyOrder("S2", "S2A_DONE");
 			assertThat(freshH2Probe.nextEventActionCounts()).isEqualTo(Map.of("S2A_DONE", 1));
@@ -654,7 +691,7 @@ class CompleteSnapshotRollbackTests {
 			assertThat(freshH23Probe.activeAfterNextEvent()).containsExactlyInAnyOrder("S2", "S23", "S231_DONE");
 			assertThat(freshH23Probe.nextEventActionCounts()).isEqualTo(Map.of("S231_DONE", 1));
 
-			assertSupportedReusedProbe(reusedH23Probe, fixture.logicalMachine());
+			assertReusedProbe(reusedH23Probe, fixture.logicalMachine(), H23_S231, H23_S232);
 		} finally {
 			for (var h : List.of(origin, preRollbackControlH2, preRollbackControlH23,
 					freshH2, reusedH2, freshH23, reusedH23)) {

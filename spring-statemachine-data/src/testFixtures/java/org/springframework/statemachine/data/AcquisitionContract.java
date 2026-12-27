@@ -787,9 +787,16 @@ public abstract class AcquisitionContract {
 			step("advanceBranch", Set.of("S2", "S23", "S231_DONE"), "S231_DONE"));
 
 	// Written from rollbackService and seedRollbackLaterHistory: the later run leaves H2 at S22 and H23 at S232.
-	private static final List<Set<String>> LATER_H2 = List.of(Set.of("S2", "S22"), Set.of("S2", "S22_DONE"));
-	private static final List<Set<String>> LATER_H23 = List.of(Set.of("S2", "S22"), Set.of("S2", "S23", "S232"),
-			Set.of("S2", "S23", "S232_DONE"));
+	private static final List<Step> LATER_H2 = List.of(
+			step("reenterH2", Set.of("S2", "S22"), "S2", "S22"),
+			step("advance", Set.of("S2", "S22_DONE"), "S22_DONE"));
+	private static final List<Step> LATER_H23 = List.of(
+			step("reenterH2", Set.of("S2", "S22"), "S2", "S22"),
+			step("reenterH23", Set.of("S2", "S23", "S232"), "S23", "S232"),
+			step("advanceBranch", Set.of("S2", "S23", "S232_DONE"), "S232_DONE"));
+
+	// Initial states on the way to a remembered state. Whether their entry actions may run is an open question (#54).
+	private static final Map<String, String> INITIAL_ENTRY = Map.of("reenterH2", "S21", "reenterH23", "S231");
 
 	/**
 	 * The only way these tests restore a machine. It clears every counter before the restore, then requires a silent
@@ -816,26 +823,29 @@ public abstract class AcquisitionContract {
 		return steps;
 	}
 
+	/** Exact match, except that the entry action of the skipped initial state may also run once. */
+	private static boolean matchesLater(Step actual, Step later) {
+		var entries = new TreeMap<>(actual.entries());
+		if (INITIAL_ENTRY.containsKey(actual.event())) {
+			entries.remove(INITIAL_ENTRY.get(actual.event()), 1);
+		}
+		return new Step(actual.event(), actual.active(), entries).equals(later);
+	}
+
 	/**
-	 * A reused machine must follow the restored record. It may instead follow the later history: that is the
-	 * discrepancy of the #54 replay, and this check does not call it correct. No other path is possible in the model.
+	 * A reused machine must follow the restored record. Each history state may instead lead to the later state: that
+	 * is the discrepancy of the #54 replay, and this check does not call it correct. Every other result fails. The
+	 * last event starts in the state that the step before it reached.
 	 */
-	private static void assertRestoredOrLaterPath(List<Step> actual, List<Step> restored, List<Set<String>> later) {
-		if (actual.equals(restored)) {
-			return;
+	private static void assertRestoredOrLaterPath(List<Step> actual, List<Step> restored, List<Step> later) {
+		int last = actual.size() - 1;
+		boolean fromRestored = false;
+		for (int i = 0; i < last; i++) {
+			fromRestored = actual.get(i).equals(restored.get(i));
+			assertThat(fromRestored || matchesLater(actual.get(i), later.get(i)))
+					.as("%s follows %s or %s", actual.get(i), restored.get(i), later.get(i)).isTrue();
 		}
-		assertThat(actual).extracting(Step::active).isEqualTo(later);
-		Set<String> before = Set.of("S1");
-		for (var step : actual) {
-			for (var entered : step.active()) {
-				if (!before.contains(entered)) {
-					assertThat(step.entries()).as(step.event()).containsEntry(entered, 1);
-				}
-			}
-			before = step.active();
-		}
-		var last = actual.get(actual.size() - 1);
-		assertThat(last.entries()).as(last.event()).hasSize(1);
+		assertThat(actual.get(last)).isEqualTo((fromRestored ? restored : later).get(last));
 	}
 
 	@Test
@@ -861,7 +871,11 @@ public abstract class AcquisitionContract {
 			var machine = restoreSilently("S1", orderId, () -> originService.acquireStateMachine(id));
 			seedRollbackLaterHistory(machine);
 			assertThat(send(machine, "backToS1")).contains(ResultType.ACCEPTED);
-			assertThat(follow(machine, control.getKey())).extracting(Step::active).isEqualTo(control.getValue());
+			var remembered = follow(machine, control.getKey());
+			for (int i = 0; i < remembered.size(); i++) {
+				assertThat(matchesLater(remembered.get(i), control.getValue().get(i)))
+						.as("%s follows %s", remembered.get(i), control.getValue().get(i)).isTrue();
+			}
 		}
 
 		originService.releaseStateMachine(id);
@@ -942,18 +956,18 @@ public abstract class AcquisitionContract {
 						+ "readId=[%s] readOther=[%s]",
 				orderId, id, other, keys, formatContext(readId), formatContext(readOther)));
 
-		if (honorsDistinctContextKey()) {
+		if (honorsDistinctContextKey() || readOther != null) {
 			assertThat(keys).hasSize(2);
 			assertRecord(readOther, "S1", Map.of(), orderId);
 			assertRecord(readId, "S3", Map.of("S2", "S22"), orderId);
 			restoreSilently("S3", orderId, () -> recoveryService.acquireStateMachine(id));
 		}
 		else {
-			// The store has a key defect (#101). Require only that the checkpoint was not lost. The strict rule for
-			// this store is in the #54 replay.
-			var checkpoint = readOther != null ? readOther : readId;
-			assertRecord(checkpoint, "S1", Map.of(), orderId);
-			restoreSilently(readId.getState(), orderId, () -> recoveryService.acquireStateMachine(id));
+			// The store has a key defect (#101) and wrote the checkpoint over the live record. Require only that the
+			// checkpoint was not lost. The strict rule for this store is in the #54 replay.
+			assertThat(keys).hasSize(1);
+			assertRecord(readId, "S1", Map.of(), orderId);
+			restoreSilently("S1", orderId, () -> recoveryService.acquireStateMachine(id));
 		}
 	}
 
