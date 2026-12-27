@@ -152,6 +152,8 @@ def load_required(path: Path) -> list[RequiredEntry]:
         )
     except OSError as exc:
         raise ManifestError(f"cannot read required cases file {path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ManifestError(f"invalid UTF-8 in required cases file {path}") from exc
     except json.JSONDecodeError as exc:
         raise ManifestError(f"invalid JSON in {path}: {exc}") from exc
     if not isinstance(data, dict):
