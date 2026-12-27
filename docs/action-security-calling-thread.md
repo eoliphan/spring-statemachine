@@ -1,7 +1,7 @@
 # Calling-Thread Action Security Evidence (#69, #11)
 
 - **Target production baseline**: `e8ef0762eac29cd4eabd7891a9d5ba7db4b923c9` (no `src/main` changes; only `ActionSecurityTests.java` and this record changed).
-- **Test seam**: `spring-statemachine-core/src/test/java/org/springframework/statemachine/security/ActionSecurityTests.java` (`@EnableMethodSecurity(securedEnabled = true)`, proxied `Action` bean with `@Secured("ROLE_USER")` on `execute`, registered directly as the entry action of `S1`, `autoStartup(false)`, calling thread only). A test interceptor on the same proxy records each attempt before the security check..
+- **Test seam**: `spring-statemachine-core/src/test/java/org/springframework/statemachine/security/ActionSecurityTests.java` (`@EnableMethodSecurity(securedEnabled = true)`, proxied `Action` bean with `@Secured("ROLE_USER")` on `execute`, registered directly as the entry action of `S1`, `autoStartup(false)`, calling thread only). A test interceptor on the same proxy records each attempt before the security check.
 
 ## Focused Commands and Fresh Results
 
