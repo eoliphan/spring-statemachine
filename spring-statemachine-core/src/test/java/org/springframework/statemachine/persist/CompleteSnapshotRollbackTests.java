@@ -284,10 +284,14 @@ class CompleteSnapshotRollbackTests {
 	private record Path(Set<String> reentered, Set<String> entries, Set<String> initialEntries, Set<String> next,
 			String nextEntry) {
 
-		boolean matches(ProbeResult probe) {
-			var actions = new TreeMap<>(probe.reenterActionCounts());
+		boolean matchesReentry(List<String> active, Map<String, Integer> actionCounts) {
+			var actions = new TreeMap<>(actionCounts);
 			initialEntries.forEach(state -> actions.remove(state, 1));
-			return Set.copyOf(probe.activeAfterReenter()).equals(reentered) && actions.equals(once(entries))
+			return Set.copyOf(active).equals(reentered) && actions.equals(once(entries));
+		}
+
+		boolean matches(ProbeResult probe) {
+			return matchesReentry(probe.activeAfterReenter(), probe.reenterActionCounts())
 					&& Set.copyOf(probe.activeAfterNextEvent()).equals(next)
 					&& probe.nextEventActionCounts().equals(once(Set.of(nextEntry)));
 		}
@@ -349,7 +353,7 @@ class CompleteSnapshotRollbackTests {
 	}
 
 	private ProbeResult restoreAndProbeInactiveGrandchild(StateMachinePersister<String, String, String> persister,
-			MachineHarness harness, String storageKey) throws Exception {
+			MachineHarness harness, String storageKey, Path... allowedH2) throws Exception {
 		harness.resetActions();
 		persister.restore(harness.machine, storageKey);
 		var activeAfterRestore = activeIds(harness.machine);
@@ -361,6 +365,10 @@ class CompleteSnapshotRollbackTests {
 		// Enter S2 via H2 first, then enter inactive nested branch S23 via its own history H23.
 		harness.resetActions();
 		assertThat(send(harness.machine, "reenterH2")).contains(ResultType.ACCEPTED);
+		var activeAfterH2 = activeIds(harness.machine);
+		var h2Actions = harness.snapshotActionCounts();
+		assertThat(List.of(allowedH2)).as("H2 re-entry %s %s", activeAfterH2, h2Actions)
+				.anyMatch(path -> path.matchesReentry(activeAfterH2, h2Actions));
 		harness.resetActions();
 		var reenterResults = send(harness.machine, "reenterH23");
 		var activeAfterReenter = activeIds(harness.machine);
@@ -429,8 +437,9 @@ class CompleteSnapshotRollbackTests {
 			var reusedH2 = restoreAndProbe(persister, reusedForH2, fixture.storageKey(), "reenterH2", "advance");
 
 			// Probe 2: inactive nested branch grandchild history H23 on fresh vs reused.
-			var freshH23 = restoreAndProbeInactiveGrandchild(persister, freshForGrandchild, fixture.storageKey());
-			var reusedH23 = restoreAndProbeInactiveGrandchild(persister, reusedForGrandchild, fixture.storageKey());
+			var freshH23 = restoreAndProbeInactiveGrandchild(persister, freshForGrandchild, fixture.storageKey(), H2_S21);
+			var reusedH23 = restoreAndProbeInactiveGrandchild(persister, reusedForGrandchild, fixture.storageKey(),
+					H2_S21, H2_S22);
 
 			reporter.publishEntry("fixture", fixture.toString());
 			reporter.publishEntry("storeKeys", store.keys().toString());
@@ -642,8 +651,8 @@ class CompleteSnapshotRollbackTests {
 
 			var freshH2Probe = restoreAndProbe(persister, freshH2, fixture.storageKey(), "reenterH2", "advance");
 			var reusedH2Probe = restoreAndProbe(persister, reusedH2, fixture.storageKey(), "reenterH2", "advance");
-			var freshH23Probe = restoreAndProbeInactiveGrandchild(persister, freshH23, fixture.storageKey());
-			var reusedH23Probe = restoreAndProbeInactiveGrandchild(persister, reusedH23, fixture.storageKey());
+			var freshH23Probe = restoreAndProbeInactiveGrandchild(persister, freshH23, fixture.storageKey(), H2_S2A);
+			var reusedH23Probe = restoreAndProbeInactiveGrandchild(persister, reusedH23, fixture.storageKey(), H2_S2A);
 
 			reporter.publishEntry("fixture", fixture.toString());
 			reporter.publishEntry("freshH2Populated", freshH2Probe.toString());
