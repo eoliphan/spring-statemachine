@@ -31,10 +31,10 @@
            public void execute(StateContext<States, Events> context) {
   ```
 - **Command**: `./gradlew :spring-statemachine-core:test --tests 'org.springframework.statemachine.security.ActionSecurityTests' --rerun`
-- **Result**: `3` executed, `0` passed, `3` failed, `0` errors, `0` skipped.
+- **Result on Corretto 17.0.4.1, repeated at `af707fc9`**: `3` executed, `0` passed, `3` failed, `0` errors, `0` skipped.
   - `actionBeanIsProtected()`: failed (`AssertionError`, expected `AccessDeniedException` for `control-foo`).
-  - `authorizedThenUnauthorized()`: failed at `A2` (`caller-foo`) with unauthorized effect `[Call[principal=caller-foo, thread=Thread[#3,Test worker,5,main]]]` against expected empty and changed completion `terminal=onComplete()` against expected `AccessDeniedException`.
-  - `unauthorizedThenAuthorized()`: failed at `A1` (`caller-foo`) with unauthorized effect `[Call[principal=caller-foo, thread=Thread[#3,Test worker,5,main]]]` against expected empty and changed completion `terminal=onComplete()` against expected `AccessDeniedException`.
+  - `authorizedThenUnauthorized()`: failed at `A2` (`caller-foo`) with unauthorized effect instead of none, completion `terminal=onComplete()` instead of an error, and `0` denials from the proxy instead of `1`.
+  - `unauthorizedThenAuthorized()`: failed at `A1` (`caller-foo`) with unauthorized effect instead of none, completion `terminal=onComplete()` instead of an error, and `0` denials from the proxy instead of `1`.
 
 ## Faults in Production Code (Isolated Copy)
 
