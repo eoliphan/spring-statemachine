@@ -14,7 +14,7 @@ Keep the unchanged production baseline revision and the test harness revision di
 
 ## Verification matrix on `e8ef0762`
 
-`orthogonalWithActivityReleaseRegionsFirstPrematureExitDiagnostic` stops before the final release, so it has no ordering or post-final check. Every other scenario starts in `S1`, enters `S2` on an accepted `E1`, defines a triggerless transition `S2 -> S3` with a transition effect counter, counts parent exits (`stateExited` listener callback and `stateExit` action), the start and the end of the completion transition and its effects separately, checks bounded pre-final stability (`350 ms`), requires every part of the completion to come after every prerequisite in serial and concurrent releases, and checks bounded post-final count stability (`400 ms`).
+`orthogonalWithActivityReleaseRegionsFirstPrematureExitDiagnostic` stops before the final release, so it has no ordering or post-final check. Every other scenario starts in `S1`, enters `S2` on an accepted `E1`, defines a triggerless transition `S2 -> S3` with a transition effect counter, counts parent exits (`stateExited` listener callback and `stateExit` action), the `transitionStarted` and `transition` callbacks of the completion transition and its effects separately, checks bounded pre-final stability (`350 ms`), requires every part of the completion to come after every prerequisite in serial and concurrent releases, and checks bounded post-final count stability (`400 ms`).
 
 A child prerequisite is recorded by the entry action of the child's end state. An activity records its own end. Both are recorded when they happen, not when the test asks for them.
 
