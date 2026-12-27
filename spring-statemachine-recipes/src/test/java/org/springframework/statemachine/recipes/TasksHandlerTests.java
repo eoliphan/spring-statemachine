@@ -18,11 +18,15 @@ package org.springframework.statemachine.recipes;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.statemachine.TestUtils.doStartAndAssert;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
@@ -30,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.statemachine.StateContext;
 import org.springframework.statemachine.StateMachine;
 import org.springframework.statemachine.StateMachineContext;
+import org.springframework.statemachine.StateMachinePersist;
 import org.springframework.statemachine.listener.StateMachineListenerAdapter;
 import org.springframework.statemachine.recipes.tasks.TasksHandler;
 import org.springframework.statemachine.recipes.tasks.TasksHandler.TasksListenerAdapter;
@@ -392,6 +397,97 @@ public class TasksHandlerTests {
 				assertThat(context.getChilds().size()).isEqualTo(0);
 			}
 		}
+	}
+
+	@Test
+	public void testPersistWritesEachParallelTaskOnceAndInOrder() throws InterruptedException {
+		List<String> writes = new CopyOnWriteArrayList<>();
+		AtomicInteger writers = new AtomicInteger();
+		AtomicBoolean overlapped = new AtomicBoolean();
+		CountDownLatch ready = new CountDownLatch(1);
+		StateMachinePersist<String, String, Void> persist = new StateMachinePersist<>() {
+
+			@Override
+			public void write(StateMachineContext<String, String> context, Void contextObj) throws Exception {
+				overlapped.compareAndSet(false, writers.incrementAndGet() > 1);
+				// Leave time for the other task regions to reach the record.
+				Thread.sleep(200);
+				writes.add(context.getState() + context.getChilds().stream()
+						.map(StateMachineContext::getState).distinct().count());
+				assertThat(context.getChilds()).extracting(StateMachineContext::getState).doesNotHaveDuplicates();
+				writers.decrementAndGet();
+				if (TasksHandler.STATE_READY.equals(context.getState())) {
+					ready.countDown();
+				}
+			}
+
+			@Override
+			public StateMachineContext<String, String> read(Void contextObj) {
+				return null;
+			}
+		};
+		TasksHandler handler = TasksHandler.builder()
+			.task("1", () -> {})
+			.task("2", () -> {})
+			.task("3", () -> {})
+			.persist(persist)
+			.build();
+		doStartAndAssert(handler.getStateMachine());
+
+		handler.runTasks();
+
+		assertThat(ready.await(10, TimeUnit.SECONDS)).as("final write, after %s", writes).isTrue();
+		assertThat(overlapped).isFalse();
+		assertThat(writes).containsExactly("TASKS0", "TASKS1", "TASKS2", "TASKS3", "READY0");
+	}
+
+	@Test
+	public void testCancelledTasksDoNotPersistAfterStop() throws InterruptedException {
+		List<String> started = new CopyOnWriteArrayList<>();
+		CountDownLatch childWriting = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		CountDownLatch released = new CountDownLatch(1);
+		StateMachinePersist<String, String, Void> persist = new StateMachinePersist<>() {
+
+			@Override
+			public void write(StateMachineContext<String, String> context, Void contextObj) {
+				started.add(context.getState() + context.getChilds().size());
+				if (context.getChilds().size() == 1) {
+					childWriting.countDown();
+					// A store that ignores cancellation holds the record while the machine stops.
+					long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+					while (release.getCount() > 0 && System.nanoTime() < limit) {
+						Thread.onSpinWait();
+					}
+					released.countDown();
+				}
+			}
+
+			@Override
+			public StateMachineContext<String, String> read(Void contextObj) {
+				return null;
+			}
+		};
+		TasksHandler handler = TasksHandler.builder()
+			.task("1", () -> {})
+			.task("2", () -> {})
+			.task("3", () -> {})
+			.persist(persist)
+			.build();
+		StateMachine<String, String> machine = handler.getStateMachine();
+		doStartAndAssert(machine);
+		try {
+			handler.runTasks();
+			assertThat(childWriting.await(10, TimeUnit.SECONDS)).isTrue();
+			// Let the other task regions reach the record.
+			Thread.sleep(300);
+			machine.stopReactively().block(Duration.ofSeconds(10));
+		} finally {
+			release.countDown();
+		}
+		assertThat(released.await(10, TimeUnit.SECONDS)).isTrue();
+		Thread.sleep(500);
+		assertThat(started).containsExactly("TASKS0", "TASKS1");
 	}
 
 	@Test
