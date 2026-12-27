@@ -1,5 +1,5 @@
 /*
- * Copyright 2019-2020 the original author or authors.
+ * Copyright 2019-2026 the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,23 +21,59 @@ import static org.springframework.statemachine.TestUtils.doSendEventAndConsumeAl
 import static org.springframework.statemachine.TestUtils.doStartAndAssert;
 import static org.springframework.statemachine.TestUtils.resolveMachine;
 
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.statemachine.AbstractStateMachineTests;
 import org.springframework.statemachine.StateContext;
 import org.springframework.statemachine.StateMachine;
+import org.springframework.statemachine.StateMachineEventResult.ResultType;
 import org.springframework.statemachine.action.Action;
 import org.springframework.statemachine.config.EnableStateMachine;
+import org.springframework.statemachine.config.StateMachineBuilder;
 import org.springframework.statemachine.config.StateMachineConfigurerAdapter;
 import org.springframework.statemachine.config.builders.StateMachineStateConfigurer;
 import org.springframework.statemachine.config.builders.StateMachineTransitionConfigurer;
+import org.springframework.statemachine.listener.StateMachineListenerAdapter;
+import org.springframework.statemachine.region.RegionExecutionPolicy;
+import org.springframework.statemachine.transition.Transition;
 
+import reactor.core.publisher.Mono;
+
+/**
+ * Tests for completion events on simple, submachine and orthogonal states.
+ * <p>
+ * Gated parent-activity and child-completion checks verify the public machine
+ * API seam without inspecting internal completion listeners. Confirmed
+ * production discrepancies are tagged {@code discrepancy-replay} so they remain
+ * outside ordinary test selection while staying executable on demand; see
+ * {@code docs/composite-completion-replays.md}.
+ */
 public class CompletionEventTests extends AbstractStateMachineTests {
+
+	private static final String DISCREPANCY_REPLAY_TAG = "discrepancy-replay";
+	private static final Duration BOUNDED_WAIT = Duration.ofSeconds(5);
+	private static final Duration ACTIVITY_START_WAIT = Duration.ofSeconds(2);
+	private static final Duration SETTLE_WINDOW = Duration.ofMillis(350);
+	private static final Duration STABILITY_WINDOW = Duration.ofMillis(400);
+	private static final Duration POLL_INTERVAL = Duration.ofMillis(25);
 
 	@Override
 	protected AnnotationConfigApplicationContext buildContext() {
@@ -73,7 +109,729 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 		assertThat(machine.getState().getId()).isEqualTo("S3");
 	}
 
-	public void testSubmachineWithStateActionCompletes() throws Exception {
+	@Test
+	public void simpleStateWithGatedActivityWaitsUntilActivityCompletes() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		ActivityGate activity = new ActivityGate(observer);
+		StateMachine<String, String> machine = buildSimpleMachineWithActivity(activity, observer);
+		try {
+			startBounded(machine);
+			assertThat(activeIds(machine)).containsExactly("S1");
+
+			sendAndRequireAccepted(machine, "E1");
+			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
+				.as("simple stateDo activity must start on entering S2")
+				.isTrue();
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2"), SETTLE_WINDOW);
+
+			activity.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
+			assertSingleCompletion(machine, observer, "activity-finished");
+		} finally {
+			activity.releaseForCleanup();
+			stopBounded(machine);
+		}
+	}
+
+	@Test
+	@Tag(DISCREPANCY_REPLAY_TAG)
+	public void submachineWithActivityReleaseActivityFirst() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		ActivityGate activity = new ActivityGate(observer);
+		StateMachine<String, String> machine = buildSubmachine(activity, observer);
+		try {
+			startBounded(machine);
+			assertThat(activeIds(machine)).containsExactly("S1");
+
+			sendAndRequireAccepted(machine, "E1");
+			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
+				.as("parent stateDo activity must start on entering submachine state S2")
+				.isTrue();
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S21"), SETTLE_WINDOW);
+
+			activity.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S21"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_CHILD");
+			assertSingleCompletion(machine, observer, "child-end:S22", "activity-finished");
+		} finally {
+			activity.releaseForCleanup();
+			stopBounded(machine);
+		}
+	}
+
+	@Test
+	@Tag(DISCREPANCY_REPLAY_TAG)
+	public void submachineWithActivityReleaseChildFirst() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		ActivityGate activity = new ActivityGate(observer);
+		StateMachine<String, String> machine = buildSubmachine(activity, observer);
+		try {
+			startBounded(machine);
+			assertThat(activeIds(machine)).containsExactly("S1");
+
+			sendAndRequireAccepted(machine, "E1");
+			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
+				.as("parent stateDo activity must start on entering submachine state S2")
+				.isTrue();
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S21"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_CHILD");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S22"), SETTLE_WINDOW);
+
+			activity.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
+			assertSingleCompletion(machine, observer, "child-end:S22", "activity-finished");
+		} finally {
+			activity.releaseForCleanup();
+			stopBounded(machine);
+		}
+	}
+
+	@Test
+	@Tag(DISCREPANCY_REPLAY_TAG)
+	public void submachineWithActivityReleaseConcurrently() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		ActivityGate activity = new ActivityGate(observer);
+		StateMachine<String, String> machine = buildSubmachine(activity, observer);
+		try {
+			startBounded(machine);
+			assertThat(activeIds(machine)).containsExactly("S1");
+
+			sendAndRequireAccepted(machine, "E1");
+			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
+				.as("parent stateDo activity must start on entering submachine state S2")
+				.isTrue();
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S21"), SETTLE_WINDOW);
+
+			runConcurrently(
+					activity::releaseForConcurrentRun,
+					() -> sendAndRequireAccepted(machine, "E_CHILD"));
+			activity.assertNormalReturn(BOUNDED_WAIT);
+			assertSingleCompletion(machine, observer, "child-end:S22", "activity-finished");
+		} finally {
+			activity.releaseForCleanup();
+			stopBounded(machine);
+		}
+	}
+
+	@Test
+	@Tag(DISCREPANCY_REPLAY_TAG)
+	public void submachineWithoutActivityWaitsForChildEndState() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		StateMachine<String, String> machine = buildSubmachine(null, observer);
+		try {
+			startBounded(machine);
+			assertThat(activeIds(machine)).containsExactly("S1");
+
+			sendAndRequireAccepted(machine, "E1");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S21"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_CHILD");
+			assertSingleCompletion(machine, observer, "child-end:S22");
+		} finally {
+			stopBounded(machine);
+		}
+	}
+
+	@Test
+	public void orthogonalWithoutActivityReleaseFirstRegionThenSecond() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		StateMachine<String, String> machine = buildOrthogonalMachine(null, observer, RegionExecutionPolicy.SEQUENTIAL);
+		try {
+			startBounded(machine);
+			assertThat(activeIds(machine)).containsExactly("S1");
+
+			sendAndRequireAccepted(machine, "E1");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_R1");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_R2");
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212");
+		} finally {
+			stopBounded(machine);
+		}
+	}
+
+	@Test
+	public void orthogonalWithoutActivityReleaseSecondRegionThenFirst() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		StateMachine<String, String> machine = buildOrthogonalMachine(null, observer, RegionExecutionPolicy.SEQUENTIAL);
+		try {
+			startBounded(machine);
+			assertThat(activeIds(machine)).containsExactly("S1");
+
+			sendAndRequireAccepted(machine, "E1");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_R2");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S212"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_R1");
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212");
+		} finally {
+			stopBounded(machine);
+		}
+	}
+
+	@Test
+	public void orthogonalWithoutActivityReleaseRegionsConcurrently() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		StateMachine<String, String> machine = buildOrthogonalMachine(null, observer, RegionExecutionPolicy.SEQUENTIAL);
+		try {
+			startBounded(machine);
+			assertThat(activeIds(machine)).containsExactly("S1");
+
+			sendAndRequireAccepted(machine, "E1");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
+
+			runConcurrently(
+					() -> sendAndRequireAccepted(machine, "E_R1"),
+					() -> sendAndRequireAccepted(machine, "E_R2"));
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212");
+		} finally {
+			stopBounded(machine);
+		}
+	}
+
+	@Test
+	public void orthogonalWithoutActivityParallelPolicyWaitsForBothRegions() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		StateMachine<String, String> machine = buildOrthogonalMachine(null, observer, RegionExecutionPolicy.PARALLEL);
+		try {
+			startBounded(machine);
+			assertThat(activeIds(machine)).containsExactly("S1");
+
+			sendAndRequireAccepted(machine, "E1");
+			awaitActiveIds(machine, List.of("S2", "S201", "S211"));
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_R1");
+			awaitActiveIds(machine, List.of("S2", "S202", "S211"));
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_R2");
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212");
+		} finally {
+			stopBounded(machine);
+		}
+	}
+
+	@Test
+	@Tag(DISCREPANCY_REPLAY_TAG)
+	public void orthogonalWithActivityReleaseActivityFirst() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		ActivityGate activity = new ActivityGate(observer);
+		StateMachine<String, String> machine = buildOrthogonalMachine(activity, observer, RegionExecutionPolicy.SEQUENTIAL);
+		try {
+			startBounded(machine);
+			assertThat(activeIds(machine)).containsExactly("S1");
+
+			sendAndRequireAccepted(machine, "E1");
+			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
+				.as("parent stateDo activity must start on entering orthogonal state S2")
+				.isTrue();
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
+
+			activity.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_R1");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_R2");
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212", "activity-finished");
+		} finally {
+			activity.releaseForCleanup();
+			stopBounded(machine);
+		}
+	}
+
+	@Test
+	@Tag(DISCREPANCY_REPLAY_TAG)
+	public void orthogonalWithActivityReleaseRegionsFirst() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		ActivityGate activity = new ActivityGate(observer);
+		StateMachine<String, String> machine = buildOrthogonalMachine(activity, observer, RegionExecutionPolicy.SEQUENTIAL);
+		try {
+			startBounded(machine);
+			assertThat(activeIds(machine)).containsExactly("S1");
+
+			sendAndRequireAccepted(machine, "E1");
+			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
+				.as("parent stateDo activity must start on entering orthogonal state S2")
+				.isTrue();
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_R1");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_R2");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S212"), SETTLE_WINDOW);
+
+			activity.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212", "activity-finished");
+		} finally {
+			activity.releaseForCleanup();
+			stopBounded(machine);
+		}
+	}
+
+	@Test
+	@Tag(DISCREPANCY_REPLAY_TAG)
+	public void orthogonalWithActivityReleaseRegionsFirstPrematureExitDiagnostic() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		ActivityGate activity = new ActivityGate(observer);
+		StateMachine<String, String> machine = buildOrthogonalMachine(activity, observer, RegionExecutionPolicy.SEQUENTIAL);
+		try {
+			startBounded(machine);
+			assertThat(activeIds(machine)).containsExactly("S1");
+
+			sendAndRequireAccepted(machine, "E1");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_R1");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_R2");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S212"), SETTLE_WINDOW);
+		} finally {
+			activity.releaseForCleanup();
+			stopBounded(machine);
+		}
+	}
+
+	@Test
+	@Tag(DISCREPANCY_REPLAY_TAG)
+	public void orthogonalWithActivityReleaseActivityAndLastRegionConcurrently() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		ActivityGate activity = new ActivityGate(observer);
+		StateMachine<String, String> machine = buildOrthogonalMachine(activity, observer, RegionExecutionPolicy.SEQUENTIAL);
+		try {
+			startBounded(machine);
+			assertThat(activeIds(machine)).containsExactly("S1");
+
+			sendAndRequireAccepted(machine, "E1");
+			assertThat(activity.awaitStarted(ACTIVITY_START_WAIT))
+				.as("parent stateDo activity must start on entering orthogonal state S2")
+				.isTrue();
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S211"), SETTLE_WINDOW);
+
+			sendAndRequireAccepted(machine, "E_R1");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
+
+			runConcurrently(
+					activity::releaseForConcurrentRun,
+					() -> sendAndRequireAccepted(machine, "E_R2"));
+			activity.assertNormalReturn(BOUNDED_WAIT);
+			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212", "activity-finished");
+		} finally {
+			activity.releaseForCleanup();
+			stopBounded(machine);
+		}
+	}
+
+	private StateMachine<String, String> buildSimpleMachineWithActivity(
+			ActivityGate activity, CompletionObserver observer) throws Exception {
+		var builder = StateMachineBuilder.<String, String>builder();
+		builder.configureStates()
+			.withStates()
+				.initial("S1")
+				.stateDo("S2", activity)
+				.stateExit("S2", context -> observer.recordParentExitAction())
+				.state("S3");
+		builder.configureTransitions()
+			.withExternal()
+				.source("S1")
+				.target("S2")
+				.event("E1")
+				.and()
+			.withExternal()
+				.source("S2")
+				.target("S3")
+				.action(context -> observer.recordTransitionEffect());
+		StateMachine<String, String> machine = builder.build();
+		machine.addStateListener(observer);
+		return machine;
+	}
+
+	private StateMachine<String, String> buildSubmachine(
+			ActivityGate activity, CompletionObserver observer) throws Exception {
+		var builder = StateMachineBuilder.<String, String>builder();
+		var topStates = builder.configureStates()
+			.withStates()
+				.initial("S1")
+				.stateExit("S2", context -> observer.recordParentExitAction())
+				.state("S3");
+		if (activity != null) {
+			topStates.stateDo("S2", activity);
+		} else {
+			topStates.state("S2");
+		}
+		topStates.and()
+			.withStates()
+				.parent("S2")
+				.initial("S21")
+				.end("S22")
+				.stateEntry("S22", context -> observer.recordTimeline("child-end:S22"));
+		builder.configureTransitions()
+			.withExternal()
+				.source("S1")
+				.target("S2")
+				.event("E1")
+				.and()
+			.withExternal()
+				.source("S21")
+				.target("S22")
+				.event("E_CHILD")
+				.and()
+			.withExternal()
+				.source("S2")
+				.target("S3")
+				.action(context -> observer.recordTransitionEffect());
+		StateMachine<String, String> machine = builder.build();
+		machine.addStateListener(observer);
+		return machine;
+	}
+
+	private StateMachine<String, String> buildOrthogonalMachine(
+			ActivityGate activity, CompletionObserver observer, RegionExecutionPolicy policy) throws Exception {
+		var builder = StateMachineBuilder.<String, String>builder();
+		builder.configureConfiguration()
+			.withConfiguration()
+				.regionExecutionPolicy(policy);
+		var topStates = builder.configureStates()
+			.withStates()
+				.initial("S1")
+				.stateExit("S2", context -> observer.recordParentExitAction())
+				.state("S3");
+		if (activity != null) {
+			topStates.stateDo("S2", activity);
+		} else {
+			topStates.state("S2");
+		}
+		topStates.and()
+			.withStates()
+				.parent("S2")
+				.initial("S201")
+				.end("S202")
+				.stateEntry("S202", context -> observer.recordTimeline("child-end:S202"))
+				.and()
+			.withStates()
+				.parent("S2")
+				.initial("S211")
+				.end("S212")
+				.stateEntry("S212", context -> observer.recordTimeline("child-end:S212"));
+		builder.configureTransitions()
+			.withExternal()
+				.source("S1")
+				.target("S2")
+				.event("E1")
+				.and()
+			.withExternal()
+				.source("S201")
+				.target("S202")
+				.event("E_R1")
+				.and()
+			.withExternal()
+				.source("S211")
+				.target("S212")
+				.event("E_R2")
+				.and()
+			.withExternal()
+				.source("S2")
+				.target("S3")
+				.action(context -> observer.recordTransitionEffect());
+		StateMachine<String, String> machine = builder.build();
+		machine.addStateListener(observer);
+		return machine;
+	}
+
+	private static void startBounded(StateMachine<String, String> machine) {
+		machine.startReactively().block(BOUNDED_WAIT);
+	}
+
+	private static void stopBounded(StateMachine<String, String> machine) {
+		machine.stopReactively().block(BOUNDED_WAIT);
+	}
+
+	private static List<ResultType> sendAndRequireAccepted(
+			StateMachine<String, String> machine, String event) {
+		List<ResultType> results = machine.sendEvent(Mono.just(MessageBuilder.withPayload(event).build()))
+			.concatMap(result -> result.complete().thenReturn(result.getResultType()))
+			.collectList()
+			.block(BOUNDED_WAIT);
+		assertThat(results)
+			.as("event %s must be accepted by at least one region", event)
+			.isNotNull()
+			.contains(ResultType.ACCEPTED);
+		return results;
+	}
+
+	private static List<String> activeIds(StateMachine<String, String> machine) {
+		State<String, String> state = machine.getState();
+		return state == null ? List.of() : List.copyOf(state.getIds());
+	}
+
+	private static void awaitActiveIds(StateMachine<String, String> machine, List<String> expectedIds) {
+		await().pollInterval(POLL_INTERVAL).atMost(BOUNDED_WAIT).untilAsserted(() ->
+			assertThat(activeIds(machine)).containsExactlyInAnyOrderElementsOf(expectedIds));
+	}
+
+	private static void assertActiveParentWithoutCompletion(
+			StateMachine<String, String> machine, CompletionObserver observer, List<String> expectedIds) {
+		assertThat(activeIds(machine)).containsExactlyInAnyOrderElementsOf(expectedIds);
+		assertThat(observer.parentExits()).isZero();
+		assertThat(observer.parentExitActions()).isZero();
+		assertThat(observer.completionStarts()).isZero();
+		assertThat(observer.completionTransitions()).isZero();
+		assertThat(observer.transitionEffects()).isZero();
+	}
+
+	private static void assertParentStaysActiveWithoutCompletion(StateMachine<String, String> machine,
+			CompletionObserver observer, List<String> expectedIds, Duration settleWindow) {
+		assertActiveParentWithoutCompletion(machine, observer, expectedIds);
+		await().pollInterval(POLL_INTERVAL).during(settleWindow).atMost(BOUNDED_WAIT).untilAsserted(() ->
+			assertActiveParentWithoutCompletion(machine, observer, expectedIds));
+	}
+
+	/**
+	 * Requires one completion, and requires every part of it to come after every prerequisite. A child prerequisite is
+	 * recorded by the entry action of its end state, and an activity records its own end. Both are therefore recorded
+	 * when they happen, also when the test releases them concurrently.
+	 */
+	private static void assertSingleCompletion(StateMachine<String, String> machine, CompletionObserver observer,
+			String... prerequisites) throws InterruptedException {
+		assertThat(observer.awaitTargetEntered(BOUNDED_WAIT)).isTrue();
+		await().pollInterval(POLL_INTERVAL).during(STABILITY_WINDOW).atMost(BOUNDED_WAIT).untilAsserted(() -> {
+			assertThat(activeIds(machine)).containsExactly("S3");
+			assertThat(observer.parentExits()).isEqualTo(1);
+			assertThat(observer.parentExitActions()).isEqualTo(1);
+			assertThat(observer.completionStarts()).isEqualTo(1);
+			assertThat(observer.completionTransitions()).isEqualTo(1);
+			assertThat(observer.transitionEffects()).isEqualTo(1);
+		});
+		List<String> timeline = observer.timeline();
+		List<String> completion = List.of("completion-started", "parent-exit", "parent-exit-action", "completion-transition",
+				"transition-effect", "target-entered");
+		assertThat(timeline).as("each step happens once").doesNotHaveDuplicates()
+			.contains(prerequisites).containsAll(completion);
+		int lastPrerequisite = Stream.of(prerequisites).mapToInt(timeline::indexOf).max().orElseThrow();
+		int firstCompletion = completion.stream().mapToInt(timeline::indexOf).min().orElseThrow();
+		assertThat(firstCompletion).as("completion starts after every prerequisite in %s", timeline)
+			.isGreaterThan(lastPrerequisite);
+	}
+
+	private static void runConcurrently(Runnable first, Runnable second) throws Exception {
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		CyclicBarrier barrier = new CyclicBarrier(2);
+		boolean terminated;
+		try {
+			Future<?> f1 = executor.submit(() -> {
+				awaitBarrier(barrier);
+				first.run();
+			});
+			Future<?> f2 = executor.submit(() -> {
+				awaitBarrier(barrier);
+				second.run();
+			});
+			f1.get(BOUNDED_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+			f2.get(BOUNDED_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+		} finally {
+			barrier.reset();
+			executor.shutdownNow();
+			terminated = executor.awaitTermination(BOUNDED_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+		}
+		assertThat(terminated).isTrue();
+	}
+
+	private static void awaitBarrier(CyclicBarrier barrier) {
+		try {
+			barrier.await(BOUNDED_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+		} catch (Exception ex) {
+			throw new IllegalStateException("Barrier failed", ex);
+		}
+	}
+
+	private enum ActivityOutcome {
+		PENDING,
+		RELEASED,
+		EXPIRED,
+		INTERRUPTED,
+		ABORTED
+	}
+
+	private static final class ActivityGate implements Action<String, String> {
+
+		private final CompletionObserver observer;
+		private final CountDownLatch started = new CountDownLatch(1);
+		private final CountDownLatch release = new CountDownLatch(1);
+		private final CountDownLatch finished = new CountDownLatch(1);
+		private final AtomicInteger runs = new AtomicInteger();
+		private final AtomicBoolean releaseRequested = new AtomicBoolean();
+		private final AtomicReference<ActivityOutcome> outcome = new AtomicReference<>(ActivityOutcome.PENDING);
+
+		ActivityGate(CompletionObserver observer) {
+			this.observer = observer;
+		}
+
+		@Override
+		public void execute(StateContext<String, String> context) {
+			runs.incrementAndGet();
+			observer.recordTimeline("activity-started");
+			started.countDown();
+			try {
+				boolean signalled = release.await(BOUNDED_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+				if (!signalled) {
+					outcome.compareAndSet(ActivityOutcome.PENDING, ActivityOutcome.EXPIRED);
+				} else if (releaseRequested.get()) {
+					outcome.compareAndSet(ActivityOutcome.PENDING, ActivityOutcome.RELEASED);
+				} else {
+					outcome.compareAndSet(ActivityOutcome.PENDING, ActivityOutcome.ABORTED);
+				}
+			} catch (InterruptedException ex) {
+				outcome.compareAndSet(ActivityOutcome.PENDING, ActivityOutcome.INTERRUPTED);
+				Thread.currentThread().interrupt();
+			} finally {
+				observer.recordTimeline("activity-finished");
+				finished.countDown();
+			}
+		}
+
+		boolean awaitStarted(Duration timeout) throws InterruptedException {
+			return started.await(timeout.toMillis(), TimeUnit.MILLISECONDS);
+		}
+
+		void releaseForConcurrentRun() {
+			assertThat(outcome.get())
+				.as("activity must still be waiting on its gate before concurrent release")
+				.isEqualTo(ActivityOutcome.PENDING);
+			releaseRequested.set(true);
+			release.countDown();
+		}
+
+		void releaseAndAwaitNormalReturn(Duration timeout) throws InterruptedException {
+			assertThat(outcome.get())
+				.as("activity must still be waiting on its gate before release")
+				.isEqualTo(ActivityOutcome.PENDING);
+			releaseRequested.set(true);
+			release.countDown();
+			assertNormalReturn(timeout);
+		}
+
+		void assertNormalReturn(Duration timeout) throws InterruptedException {
+			assertThat(finished.await(timeout.toMillis(), TimeUnit.MILLISECONDS))
+				.as("activity must finish within %s after explicit release", timeout)
+				.isTrue();
+			assertThat(outcome.get())
+				.as("activity must return from explicit test release, not timeout or cancellation")
+				.isEqualTo(ActivityOutcome.RELEASED);
+			assertThat(runs.get()).isEqualTo(1);
+		}
+
+		void releaseForCleanup() {
+			release.countDown();
+		}
+	}
+
+	private static final class CompletionObserver extends StateMachineListenerAdapter<String, String> {
+
+		private final String parentId;
+		private final String targetId;
+		private final AtomicInteger parentExits = new AtomicInteger();
+		private final AtomicInteger parentExitActions = new AtomicInteger();
+		private final AtomicInteger completionStarts = new AtomicInteger();
+		private final AtomicInteger completionTransitions = new AtomicInteger();
+		private final AtomicInteger transitionEffects = new AtomicInteger();
+		private final CountDownLatch targetEntered = new CountDownLatch(1);
+		private final List<String> timeline = new CopyOnWriteArrayList<>();
+
+		CompletionObserver(String parentId, String targetId) {
+			this.parentId = parentId;
+			this.targetId = targetId;
+		}
+
+		@Override
+		public void stateExited(State<String, String> state) {
+			if (state != null && parentId.equals(state.getId())) {
+				timeline.add("parent-exit");
+				parentExits.incrementAndGet();
+			}
+		}
+
+		@Override
+		public void transitionStarted(Transition<String, String> transition) {
+			if (isCompletion(transition)) {
+				timeline.add("completion-started");
+				completionStarts.incrementAndGet();
+			}
+		}
+
+		@Override
+		public void transition(Transition<String, String> transition) {
+			if (isCompletion(transition)) {
+				timeline.add("completion-transition");
+				completionTransitions.incrementAndGet();
+			}
+		}
+
+		private boolean isCompletion(Transition<String, String> transition) {
+			return transition != null
+					&& transition.getSource() != null
+					&& transition.getTarget() != null
+					&& parentId.equals(transition.getSource().getId())
+					&& targetId.equals(transition.getTarget().getId());
+		}
+
+		@Override
+		public void stateEntered(State<String, String> state) {
+			if (state != null && targetId.equals(state.getId())) {
+				timeline.add("target-entered");
+				targetEntered.countDown();
+			}
+		}
+
+		void recordParentExitAction() {
+			timeline.add("parent-exit-action");
+			parentExitActions.incrementAndGet();
+		}
+
+		void recordTransitionEffect() {
+			timeline.add("transition-effect");
+			transitionEffects.incrementAndGet();
+		}
+
+		void recordTimeline(String entry) {
+			timeline.add(entry);
+		}
+
+		List<String> timeline() {
+			return List.copyOf(timeline);
+		}
+
+		boolean awaitTargetEntered(Duration timeout) throws InterruptedException {
+			return targetEntered.await(timeout.toMillis(), TimeUnit.MILLISECONDS);
+		}
+
+		int parentExits() {
+			return parentExits.get();
+		}
+
+		int parentExitActions() {
+			return parentExitActions.get();
+		}
+
+		int completionStarts() {
+			return completionStarts.get();
+		}
+
+		int completionTransitions() {
+			return completionTransitions.get();
+		}
+
+		int transitionEffects() {
+			return transitionEffects.get();
+		}
 	}
 
 	@Test

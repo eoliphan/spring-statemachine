@@ -28,3 +28,13 @@ dependencies {
 	testFixturesImplementation 'org.assertj:assertj-core'
 	testFixturesImplementation 'io.projectreactor:reactor-test'
 }
+
+tasks.named('test') {
+	def includeTagsProp = project.findProperty('statemachineIncludeTags')?.toString() ?: ''
+	def includeTokens = includeTagsProp.split(',').collect { it.trim() }
+	if (!includeTokens.contains('discrepancy-replay')) {
+		useJUnitPlatform {
+			excludeTags 'discrepancy-replay'
+		}
+	}
+}
