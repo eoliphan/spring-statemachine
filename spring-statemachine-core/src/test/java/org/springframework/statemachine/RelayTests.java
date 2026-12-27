@@ -16,7 +16,7 @@
 package org.springframework.statemachine;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.statemachine.TestUtils.doSendEventAndConsumeAll;
+import static org.springframework.statemachine.TestUtils.doSendEventAndAssertProcessed;
 import static org.springframework.statemachine.TestUtils.doStartAndAssert;
 import static org.springframework.statemachine.TestUtils.resolveMachine;
 
@@ -52,7 +52,7 @@ public class RelayTests extends AbstractStateMachineTests {
 		machine.addStateListener(listener);
 		doStartAndAssert(machine);
 		listener.reset(3, 0);
-		doSendEventAndConsumeAll(machine, TestEvents.E1);
+		doSendEventAndAssertProcessed(machine, TestEvents.E1);
 		assertThat(listener.stateChangedLatch.await(5, TimeUnit.SECONDS)).isTrue();
 		assertThat(machine.getState().getIds()).containsExactly(TestStates.S2, TestStates.S21);
 	}

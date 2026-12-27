@@ -16,7 +16,9 @@
 package org.springframework.statemachine;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.statemachine.TestUtils.doSendEventAndAssertFailed;
 
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -26,7 +28,7 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.Message;
-import org.springframework.messaging.support.MessageBuilder;
+import org.springframework.statemachine.StateMachineEventResult.ResultType;
 import org.springframework.statemachine.config.EnableStateMachine;
 import org.springframework.statemachine.config.EnumStateMachineConfigurerAdapter;
 import org.springframework.statemachine.config.StateMachineConfigurerAdapter;
@@ -39,9 +41,6 @@ import org.springframework.statemachine.listener.StateMachineListenerAdapter;
 import org.springframework.statemachine.state.State;
 import org.springframework.statemachine.support.StateMachineInterceptorAdapter;
 import org.springframework.statemachine.transition.Transition;
-
-import reactor.core.publisher.Mono;
-import reactor.test.StepVerifier;
 
 /**
  * Tests for various errors and error handling.
@@ -523,13 +522,9 @@ public class StateMachineErrorTests extends AbstractStateMachineTests {
 		machine.start();
 		assertThat(machine.getState().getIds()).containsExactlyInAnyOrder("SI");
 
-		StepVerifier.create(machine.sendEvent(Mono.just(MessageBuilder.withPayload("E1").build())))
-			.consumeNextWith(result -> {
-				StepVerifier.create(result.complete()).consumeErrorWith(e -> {
-					assertThat(e).isInstanceOf(StateMachineException.class).hasMessageContaining("Execution error");
-				}).verify();
-			})
-			.verifyComplete();
+		StateMachineException error = doSendEventAndAssertFailed(machine, "E1", StateMachineException.class,
+				Map.of(machine, ResultType.ACCEPTED));
+		assertThat(error).hasMessageContaining("Execution error");
 
 		assertThat(machine.getState().getIds()).containsExactlyInAnyOrder("S1");
 	}

@@ -16,6 +16,7 @@
 package org.springframework.statemachine.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.statemachine.TestUtils.doSendEventAndAssertProcessed;
 import static org.springframework.statemachine.TestUtils.doSendEventAndConsumeAll;
 import static org.springframework.statemachine.TestUtils.doStartAndAssert;
 import static org.springframework.statemachine.TestUtils.resolveMachine;
@@ -201,7 +202,7 @@ public class StateChangeInterceptorTests extends AbstractStateMachineTests {
 
 		interceptor.reset(1);
 		listener.reset(1);
-		doSendEventAndConsumeAll(machine, MessageBuilder.withPayload(Events.A).setHeader("test", "exists").build());
+		doSendEventAndAssertProcessed(machine, MessageBuilder.withPayload(Events.A).setHeader("test", "exists").build());
 		assertThat(listener.stateChangedLatch.await(2, TimeUnit.SECONDS)).isTrue();
 		assertThat(listener.stateChangedCount).isEqualTo(1);
 		assertThat(machine.getState().getIds()).containsOnly(States.S3);
