@@ -455,7 +455,8 @@ public class TasksHandlerTests {
 				if (context.getChilds().size() == 1) {
 					childWriting.countDown();
 					// A store that ignores cancellation holds the record while the machine stops.
-					while (release.getCount() > 0) {
+					long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+					while (release.getCount() > 0 && System.nanoTime() < limit) {
 						Thread.onSpinWait();
 					}
 					released.countDown();
@@ -475,12 +476,11 @@ public class TasksHandlerTests {
 			.build();
 		StateMachine<String, String> machine = handler.getStateMachine();
 		doStartAndAssert(machine);
-		handler.runTasks();
-		assertThat(childWriting.await(10, TimeUnit.SECONDS)).isTrue();
-		// Let the other task regions reach the record.
-		Thread.sleep(300);
-
 		try {
+			handler.runTasks();
+			assertThat(childWriting.await(10, TimeUnit.SECONDS)).isTrue();
+			// Let the other task regions reach the record.
+			Thread.sleep(300);
 			machine.stopReactively().block(Duration.ofSeconds(10));
 		} finally {
 			release.countDown();
