@@ -39,6 +39,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ForkJoinPool;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -109,6 +110,9 @@ class TestUtilsEventHelperTests {
 		return Stream.of(
 				new Helper("failed payload", m -> doSendEventAndAssertFailed(m, "go", ERROR)),
 				new Helper("failed message", m -> doSendEventAndAssertFailed(m, message("go"), ERROR)),
+				new Helper("failed payload results", m -> doSendEventAndAssertFailed(m, "go", ERROR, accepts(m))),
+				new Helper("failed message results",
+						m -> doSendEventAndAssertFailed(m, message("go"), ERROR, accepts(m))),
 				new Helper("failed events", m -> doSendEventsAndAssertFailed(m, ERROR, "go")));
 	}
 
@@ -129,7 +133,7 @@ class TestUtilsEventHelperTests {
 		return each(passesOnSuccess(), helper -> {
 			StateMachine<String, String> machine = machine(c -> {});
 			helper.call().accept(machine);
-			assertThat(machine.getState().getId()).isIn("S1", "S2");
+			assertThat(machine.getState().getId()).isEqualTo(helper.name().endsWith("events") ? "S2" : "S1");
 		});
 	}
 
@@ -198,9 +202,34 @@ class TestUtilsEventHelperTests {
 	}
 
 	@Test
+	void theLastOfSeveralEventsMustFail() throws Exception {
+		StateMachine<String, String> machine = machine(failureOn("next"));
+		assertThat(doSendEventsAndAssertFailed(machine, ERROR, "go", "next")).hasMessageContaining("Execution error");
+		assertThat(machine.getState().getId()).isEqualTo("S2");
+
+		StateMachine<String, String> succeeding = machine(c -> {});
+		assertThatThrownBy(() -> doSendEventsAndAssertFailed(succeeding, ERROR, "go", "next"))
+			.isInstanceOf(AssertionError.class)
+			.hasMessageContaining("completion errors");
+	}
+
+	@Test
+	void aLaterEventMayNotFail() throws Exception {
+		StateMachine<String, String> machine = machine(failureOn("next"));
+		assertThatThrownBy(() -> doSendEventsAndAssertProcessed(machine, "go", "next"))
+			.isInstanceOf(AssertionError.class)
+			.hasMessageContaining("Processing failed");
+		StateMachine<String, String> streaming = machine(failureOn("next"));
+		assertThatThrownBy(() -> doSendEventsAndConsumeAllWithComplete(streaming, "go", "next"))
+			.isInstanceOf(AssertionError.class)
+			.hasCauseInstanceOf(ERROR);
+		doSendEventsAndConsumeAllWithComplete(machine(c -> {}), "go", "next");
+	}
+
+	@Test
 	void eachOfSeveralEventsIsChecked() throws Exception {
-		// The denied event comes first or last, so an accepted neighbour cannot hide it.
-		for (String[] events : new String[][] { { "next", "go" }, { "go", "go" } }) {
+		// The denied event comes first, last or between, so an accepted neighbour cannot hide it.
+		for (String[] events : new String[][] { { "next", "go" }, { "go", "go" }, { "go", "go", "next" } }) {
 			for (BiConsumer<StateMachine<String, String>, String[]> helper : severalEvents()) {
 				StateMachine<String, String> machine = machine(c -> {});
 				assertThatThrownBy(() -> helper.accept(machine, events)).isInstanceOf(AssertionError.class)
@@ -237,6 +266,30 @@ class TestUtilsEventHelperTests {
 		StateMachine<String, String> repeating = answering(() -> Flux.just(result(one, ResultType.ACCEPTED),
 				result(one, ResultType.ACCEPTED)));
 		assertRejected(repeating, Map.of(one, ResultType.ACCEPTED));
+
+		StateMachine<String, String> incomplete = answering(() -> Flux.just(result(one, ResultType.ACCEPTED)));
+		assertRejected(incomplete, Map.of(one, ResultType.ACCEPTED, two, ResultType.DENIED));
+	}
+
+	@Test
+	void equalButDifferentRegionsDoNotMatch() {
+		Region<String, String> one = equalRegion();
+		Region<String, String> two = equalRegion();
+		assertThat(one).isEqualTo(two).isNotSameAs(two);
+		StateMachine<String, String> machine = answering(() -> Flux.just(result(one, ResultType.ACCEPTED)));
+
+		sendWithResults(machine, Map.of(one, ResultType.ACCEPTED));
+		assertRejected(machine, Map.of(two, ResultType.ACCEPTED));
+	}
+
+	@Test
+	void aDenialAllowsNoOtherResult() {
+		Region<String, String> one = answering(Flux::empty);
+		StateMachine<String, String> machine = answering(() -> Flux.just(result(one, ResultType.DENIED),
+				result(answering(Flux::empty), ResultType.DENIED)));
+		for (Helper helper : denied().toList()) {
+			assertThatThrownBy(() -> helper.call().accept(machine)).isInstanceOf(AssertionError.class);
+		}
 	}
 
 	private static void sendWithResults(StateMachine<String, String> machine,
@@ -258,12 +311,33 @@ class TestUtilsEventHelperTests {
 		Region<String, String> one = answering(Flux::empty);
 		Region<String, String> two = answering(Flux::empty);
 		StateMachine<String, String> machine = answering(() -> Flux.just(result(one, ResultType.ACCEPTED),
-				StateMachineEventResult.from(two, message("go"), ResultType.ACCEPTED,
-						Mono.error(new StateMachineException("planted")))));
+				failed(two, ResultType.ACCEPTED, new StateMachineException("planted"))));
 
 		assertThatThrownBy(() -> doSendEventAndAssertProcessed(machine, "go")).isInstanceOf(AssertionError.class)
 			.hasStackTraceContaining("planted");
 		assertThat(doSendEventAndAssertFailed(machine, "go", ERROR)).hasMessageContaining("planted");
+	}
+
+	@Test
+	void everyFailureMustBeTheExpectedOne() {
+		Region<String, String> one = answering(Flux::empty);
+		Region<String, String> two = answering(Flux::empty);
+		StateMachineEventResult<String, String> expected = failed(one, ResultType.ACCEPTED,
+				new StateMachineException("planted"));
+
+		StateMachine<String, String> otherType = answering(() -> Flux.just(expected,
+				failed(two, ResultType.ACCEPTED, new IllegalStateException("other"))));
+		assertThatThrownBy(() -> doSendEventAndAssertFailed(otherType, "go", ERROR)).isInstanceOf(AssertionError.class);
+
+		StateMachine<String, String> otherRegion = answering(() -> Flux.just(result(two, ResultType.ACCEPTED),
+				failed(one, ResultType.DENIED, new StateMachineException("planted"))));
+		assertThatThrownBy(() -> doSendEventAndAssertFailed(otherRegion, "go", ERROR))
+			.isInstanceOf(AssertionError.class);
+
+		StateMachine<String, String> extra = answering(() -> Flux.just(expected, result(two, ResultType.DENIED)));
+		doSendEventAndAssertFailed(extra, "go", ERROR, Map.of(one, ResultType.ACCEPTED, two, ResultType.DENIED));
+		assertThatThrownBy(() -> doSendEventAndAssertFailed(extra, "go", ERROR, Map.of(one, ResultType.ACCEPTED)))
+			.isInstanceOf(AssertionError.class);
 	}
 
 	@Test
@@ -282,17 +356,26 @@ class TestUtilsEventHelperTests {
 			.concat(all(), Stream.of(new Helper("complete events", m -> doSendEventsAndConsumeAllWithComplete(m, "go"))))
 			.toList();
 		ExecutorService executor = Executors.newCachedThreadPool();
+		CountDownLatch busy = new CountDownLatch(1);
 		try {
+			// A limit must not depend on a free thread in the common pool.
+			for (int i = 0; i < 2 * Runtime.getRuntime().availableProcessors(); i++) {
+				ForkJoinPool.commonPool().execute(() -> awaitUninterrupted(busy));
+			}
 			List<CompletableFuture<Void>> calls = new ArrayList<>();
 			for (Helper helper : helpers) {
-				// The first machine never answers, the second blocks the calling thread.
+				// They never answer, block the calling thread, or consume the interrupt and never answer.
 				StateMachine<String, String> silent = answering(Flux::never);
 				StateMachine<String, String> blocking = machine(c -> awaitForever());
-				for (StateMachine<String, String> machine : List.of(silent, blocking)) {
+				StateMachine<String, String> stubborn = answering(() -> {
+					assertThatThrownBy(TestUtilsEventHelperTests::awaitForever);
+					return Flux.never();
+				});
+				for (StateMachine<String, String> machine : List.of(silent, blocking, stubborn)) {
 					calls.add(CompletableFuture.runAsync(() -> {
 						assertThatThrownBy(() -> helper.call().accept(machine)).as(helper.name())
 							.isInstanceOf(AssertionError.class)
-							.hasMessageContaining("not handled within");
+							.hasMessageMatching("(Results did not arrive|Processing did not complete) within PT.*");
 						assertThat(Thread.currentThread().isInterrupted()).as(helper.name()).isFalse();
 					}, executor));
 				}
@@ -300,6 +383,7 @@ class TestUtilsEventHelperTests {
 			CompletableFuture.allOf(calls.toArray(CompletableFuture[]::new)).get();
 		}
 		finally {
+			busy.countDown();
 			executor.shutdownNow();
 		}
 	}
@@ -317,6 +401,23 @@ class TestUtilsEventHelperTests {
 		catch (InterruptedException e) {
 			throw new IllegalStateException(e);
 		}
+	}
+
+	private static void awaitUninterrupted(CountDownLatch latch) {
+		try {
+			latch.await();
+		}
+		catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
+	}
+
+	private static Action<String, String> failureOn(String event) {
+		return context -> {
+			if (event.equals(context.getEvent())) {
+				throw new IllegalStateException("planted");
+			}
+		};
 	}
 
 	private static Action<String, String> failure() {
@@ -337,10 +438,15 @@ class TestUtilsEventHelperTests {
 		return StateMachineEventResult.from(region, message("go"), type);
 	}
 
-	/** A started machine: "go" moves S0 to S1, whose entry runs the action, and "next" moves S1 to S2. */
+	private static StateMachineEventResult<String, String> failed(Region<String, String> region, ResultType type,
+			Throwable error) {
+		return StateMachineEventResult.from(region, message("go"), type, Mono.error(error));
+	}
+
+	/** A started machine: "go" moves S0 to S1, and "next" moves S1 to S2. Both entries run the action. */
 	private static StateMachine<String, String> machine(Action<String, String> entry) throws Exception {
 		StateMachineBuilder.Builder<String, String> builder = StateMachineBuilder.builder();
-		builder.configureStates().withStates().initial("S0").stateEntry("S1", entry).state("S2");
+		builder.configureStates().withStates().initial("S0").stateEntry("S1", entry).stateEntry("S2", entry);
 		builder.configureTransitions()
 			.withExternal().source("S0").target("S1").event("go").and()
 			.withExternal().source("S1").target("S2").event("next");
@@ -354,6 +460,18 @@ class TestUtilsEventHelperTests {
 		StateMachine<String, String> machine = machine(c -> {});
 		doSendEventsAndAssertProcessed(machine, "go", "next");
 		return machine;
+	}
+
+	/** A region that equals every other region made here. */
+	@SuppressWarnings("unchecked")
+	private static Region<String, String> equalRegion() {
+		return (Region<String, String>) Proxy.newProxyInstance(Region.class.getClassLoader(),
+				new Class<?>[] { Region.class }, (proxy, method, args) -> switch (method.getName()) {
+					case "getId", "toString" -> "equal";
+					case "hashCode" -> 1;
+					case "equals" -> args[0] instanceof Region<?, ?> other && "equal".equals(other.getId());
+					default -> throw new UnsupportedOperationException(method.getName());
+				});
 	}
 
 	/** A double that answers every event with the given results. A real machine always returns one. */

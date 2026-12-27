@@ -18,6 +18,7 @@ package org.springframework.statemachine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.statemachine.TestUtils.doSendEventAndAssertFailed;
 
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -27,6 +28,7 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.Message;
+import org.springframework.statemachine.StateMachineEventResult.ResultType;
 import org.springframework.statemachine.config.EnableStateMachine;
 import org.springframework.statemachine.config.EnumStateMachineConfigurerAdapter;
 import org.springframework.statemachine.config.StateMachineConfigurerAdapter;
@@ -520,7 +522,8 @@ public class StateMachineErrorTests extends AbstractStateMachineTests {
 		machine.start();
 		assertThat(machine.getState().getIds()).containsExactlyInAnyOrder("SI");
 
-		StateMachineException error = doSendEventAndAssertFailed(machine, "E1", StateMachineException.class);
+		StateMachineException error = doSendEventAndAssertFailed(machine, "E1", StateMachineException.class,
+				Map.of(machine, ResultType.ACCEPTED));
 		assertThat(error).hasMessageContaining("Execution error");
 
 		assertThat(machine.getState().getIds()).containsExactlyInAnyOrder("S1");

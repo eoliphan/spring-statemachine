@@ -25,8 +25,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
@@ -55,6 +56,13 @@ public class TestUtils {
 	private static final Duration RECEIPT_LIMIT = Duration.ofSeconds(5);
 
 	private static final Duration PROCESSING_LIMIT = Duration.ofSeconds(10);
+
+	/** Has its own thread, so that busy shared pools cannot delay a time limit. */
+	private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(work -> {
+		Thread thread = new Thread(work, "test-event-watchdog");
+		thread.setDaemon(true);
+		return thread;
+	});
 
 	@SuppressWarnings("unchecked")
 	public static <S, E> StateMachine<S, E> resolveMachine(BeanFactory beanFactory) {
@@ -141,14 +149,16 @@ public class TestUtils {
 	}
 
 	/**
-	 * Sends the events as one stream and requires every completion to succeed. Does not check the
-	 * results, so a denied event passes. Prefer {@link #doSendEventsAndAssertProcessed}.
+	 * Sends the events as one stream, without waiting for one event before the next. Requires at least
+	 * one result in total and every completion to succeed, but a denied event passes. Use
+	 * {@link #doSendEventsAndAssertProcessed} unless the test depends on the stream.
 	 */
 	@SafeVarargs
 	public static <S, E> void doSendEventsAndConsumeAllWithComplete(StateMachine<S, E> stateMachine, E... events) {
-		within(PROCESSING_LIMIT, () -> stateMachine.sendEvents(eventsAsFlux(events))
-			.flatMap(StateMachineEventResult::complete)
-			.then());
+		assertReceived(within(PROCESSING_LIMIT, "Processing did not complete",
+				() -> stateMachine.sendEvents(eventsAsFlux(events))
+					.flatMap(result -> result.complete().thenReturn(result))
+					.collectList()));
 	}
 
 	/**
@@ -214,7 +224,8 @@ public class TestUtils {
 
 	/**
 	 * Requires a region to accept the event and its processing to fail. Every completion error must
-	 * have the given type.
+	 * come from an accepting region and have the given type. Pass the expected results to require each
+	 * region's response.
 	 *
 	 * @return the first completion error
 	 */
@@ -226,11 +237,21 @@ public class TestUtils {
 	/** See {@link #doSendEventAndAssertFailed(StateMachine, Object, Class)}. */
 	public static <S, E, T extends Throwable> T doSendEventAndAssertFailed(StateMachine<S, E> stateMachine,
 			Message<E> event, Class<T> errorType) {
+		return assertFailed(process(stateMachine, event), errorType);
+	}
+
+	/** Requires failed processing and exactly the expected result from each region. */
+	public static <S, E, T extends Throwable> T doSendEventAndAssertFailed(StateMachine<S, E> stateMachine, E event,
+			Class<T> errorType, Map<? extends Region<S, E>, ResultType> expected) {
+		return doSendEventAndAssertFailed(stateMachine, message(event), errorType, expected);
+	}
+
+	/** Requires failed processing and exactly the expected result from each region. */
+	public static <S, E, T extends Throwable> T doSendEventAndAssertFailed(StateMachine<S, E> stateMachine,
+			Message<E> event, Class<T> errorType, Map<? extends Region<S, E>, ResultType> expected) {
 		List<Processed<S, E>> processed = process(stateMachine, event);
-		assertAccepted(processed);
-		List<Throwable> errors = processed.stream().map(Processed::error).filter(Objects::nonNull).toList();
-		assertThat(errors).as("completion errors").isNotEmpty().allSatisfy(e -> assertThat(e).isInstanceOf(errorType));
-		return errorType.cast(errors.get(0));
+		assertResults(processed.stream().map(Processed::result).toList(), expected);
+		return assertFailed(processed, errorType);
 	}
 
 	/**
@@ -253,17 +274,31 @@ public class TestUtils {
 	private record Processed<S, E>(StateMachineEventResult<S, E> result, Throwable error) {
 	}
 
+	/** Equal only for the same region object, even when a region defines its own equality. */
+	private record RegionResult(Region<?, ?> region, ResultType type) {
+
+		@Override
+		public boolean equals(Object other) {
+			return other instanceof RegionResult that && region == that.region && type == that.type;
+		}
+
+		@Override
+		public int hashCode() {
+			return 31 * System.identityHashCode(region) + type.hashCode();
+		}
+	}
+
 	private static <E> Message<E> message(E event) {
 		return MessageBuilder.withPayload(event).build();
 	}
 
 	private static <S, E> List<StateMachineEventResult<S, E>> receive(
 			Supplier<Flux<StateMachineEventResult<S, E>>> results) {
-		return within(RECEIPT_LIMIT, () -> results.get().collectList());
+		return within(RECEIPT_LIMIT, "Results did not arrive", () -> results.get().collectList());
 	}
 
 	private static <S, E> List<Processed<S, E>> process(StateMachine<S, E> stateMachine, Message<E> event) {
-		return within(PROCESSING_LIMIT, () -> stateMachine.sendEvent(eventAsMono(event))
+		return within(PROCESSING_LIMIT, "Processing did not complete", () -> stateMachine.sendEvent(eventAsMono(event))
 			.flatMap(result -> result.complete()
 				.then(Mono.just(new Processed<>(result, null)))
 				.onErrorResume(e -> Mono.just(new Processed<>(result, e))))
@@ -277,11 +312,11 @@ public class TestUtils {
 	private static <S, E> void assertResults(List<StateMachineEventResult<S, E>> results,
 			Map<? extends Region<S, E>, ResultType> expected) {
 		assertThat(expected).as("expected regional results").isNotEmpty();
-		List<Map.Entry<Region<S, E>, ResultType>> actual = results.stream()
-			.map(result -> Map.entry(result.getRegion(), result.getResultType()))
+		List<RegionResult> actual = results.stream()
+			.map(result -> new RegionResult(result.getRegion(), result.getResultType()))
 			.toList();
-		List<Map.Entry<Region<S, E>, ResultType>> wanted = new ArrayList<>();
-		expected.forEach((region, type) -> wanted.add(Map.entry(region, type)));
+		List<RegionResult> wanted = new ArrayList<>();
+		expected.forEach((region, type) -> wanted.add(new RegionResult(region, type)));
 		assertThat(actual).as("regional results").containsExactlyInAnyOrderElementsOf(wanted);
 	}
 
@@ -300,24 +335,35 @@ public class TestUtils {
 		}
 	}
 
+	private static <S, E, T extends Throwable> T assertFailed(List<Processed<S, E>> processed, Class<T> errorType) {
+		assertAccepted(processed);
+		List<Processed<S, E>> failed = processed.stream().filter(p -> p.error() != null).toList();
+		assertThat(failed).as("completion errors").isNotEmpty().allSatisfy(p -> {
+			assertThat(p.error()).isInstanceOf(errorType);
+			assertThat(p.result().getResultType()).as("result of the failed region").isEqualTo(ResultType.ACCEPTED);
+		});
+		return errorType.cast(failed.get(0).error());
+	}
+
 	/**
-	 * Subscribes and waits on the calling thread, because some machines depend on its thread locals. At
-	 * the limit the thread is interrupted, so an action that blocks this thread is bounded too. Work
-	 * that ignores interruption is not.
+	 * Subscribes and waits on the calling thread, because some machines depend on its thread locals.
+	 * From the limit on, the thread is interrupted until the call ends. This also bounds actions that
+	 * block this thread, one after another or after consuming an interrupt. Work that never returns and
+	 * ignores interruption is not bounded.
 	 */
-	private static <T> T within(Duration limit, Supplier<Mono<T>> work) {
+	private static <T> T within(Duration limit, String problem, Supplier<Mono<T>> work) {
 		Thread caller = Thread.currentThread();
 		Object lock = new Object();
 		boolean[] done = new boolean[1];
 		boolean[] expired = new boolean[1];
-		CompletableFuture.runAsync(() -> {
+		ScheduledFuture<?> watchdog = WATCHDOG.scheduleAtFixedRate(() -> {
 			synchronized (lock) {
 				if (!done[0]) {
 					expired[0] = true;
 					caller.interrupt();
 				}
 			}
-		}, CompletableFuture.delayedExecutor(limit.toMillis(), TimeUnit.MILLISECONDS));
+		}, limit.toMillis(), 100, TimeUnit.MILLISECONDS);
 		T value = null;
 		RuntimeException failure = null;
 		try {
@@ -327,6 +373,7 @@ public class TestUtils {
 			failure = e;
 		}
 		finally {
+			watchdog.cancel(false);
 			synchronized (lock) {
 				done[0] = true;
 				if (expired[0]) {
@@ -335,7 +382,7 @@ public class TestUtils {
 			}
 		}
 		if (expired[0]) {
-			throw new AssertionError("Event was not handled within " + limit, failure);
+			throw new AssertionError(problem + " within " + limit, failure);
 		}
 		if (failure != null) {
 			throw new AssertionError("Event stream failed", failure);
