@@ -25,9 +25,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
@@ -56,13 +54,6 @@ public class TestUtils {
 	private static final Duration RECEIPT_LIMIT = Duration.ofSeconds(5);
 
 	private static final Duration PROCESSING_LIMIT = Duration.ofSeconds(10);
-
-	/** Has its own thread, so that busy shared pools cannot delay a time limit. */
-	private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(work -> {
-		Thread thread = new Thread(work, "test-event-watchdog");
-		thread.setDaemon(true);
-		return thread;
-	});
 
 	@SuppressWarnings("unchecked")
 	public static <S, E> StateMachine<S, E> resolveMachine(BeanFactory beanFactory) {
@@ -347,41 +338,51 @@ public class TestUtils {
 
 	/**
 	 * Subscribes and waits on the calling thread, because some machines depend on its thread locals.
-	 * From the limit on, the thread is interrupted until the call ends. This also bounds actions that
-	 * block this thread, one after another or after consuming an interrupt. Work that never returns and
-	 * ignores interruption is not bounded.
+	 * From the limit on, a watchdog interrupts the thread until the call ends. This also bounds actions
+	 * that block this thread, one after another or after consuming an interrupt. A call that ends after
+	 * the limit fails. Work that never returns and ignores interruption is not bounded.
 	 */
 	private static <T> T within(Duration limit, String problem, Supplier<Mono<T>> work) {
 		Thread caller = Thread.currentThread();
-		Object lock = new Object();
-		boolean[] done = new boolean[1];
-		boolean[] expired = new boolean[1];
-		ScheduledFuture<?> watchdog = WATCHDOG.scheduleAtFixedRate(() -> {
-			synchronized (lock) {
-				if (!done[0]) {
-					expired[0] = true;
-					caller.interrupt();
+		CountDownLatch done = new CountDownLatch(1);
+		boolean[] interrupted = new boolean[1];
+		Thread watchdog = new Thread(() -> {
+			try {
+				long wait = limit.toMillis();
+				while (!done.await(wait, TimeUnit.MILLISECONDS)) {
+					wait = 100;
+					synchronized (done) {
+						if (done.getCount() > 0) {
+							interrupted[0] = true;
+							caller.interrupt();
+						}
+					}
 				}
 			}
-		}, limit.toMillis(), 100, TimeUnit.MILLISECONDS);
+			catch (InterruptedException e) {
+				// Nothing interrupts this thread.
+			}
+		}, "test-event-watchdog");
+		watchdog.setDaemon(true);
+		long start = System.nanoTime();
+		watchdog.start();
 		T value = null;
-		RuntimeException failure = null;
+		Throwable failure = null;
 		try {
 			value = work.get().block();
 		}
-		catch (RuntimeException e) {
+		catch (RuntimeException | AssertionError e) {
 			failure = e;
 		}
 		finally {
-			watchdog.cancel(false);
-			synchronized (lock) {
-				done[0] = true;
-				if (expired[0]) {
+			synchronized (done) {
+				done.countDown();
+				if (interrupted[0]) {
 					Thread.interrupted();
 				}
 			}
 		}
-		if (expired[0]) {
+		if (interrupted[0] || System.nanoTime() - start >= limit.toNanos()) {
 			throw new AssertionError(problem + " within " + limit, failure);
 		}
 		if (failure != null) {

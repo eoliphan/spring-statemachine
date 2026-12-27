@@ -42,6 +42,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -244,6 +245,38 @@ class TestUtilsEventHelperTests {
 		}
 	}
 
+	@Test
+	void everyEventBeforeTheExpectedFailureIsChecked() throws Exception {
+		StateMachine<String, String> machine = machine(failureOn("next"));
+		assertThatThrownBy(() -> doSendEventsAndAssertFailed(machine, ERROR, "go", "go", "next"))
+			.isInstanceOf(AssertionError.class)
+			.hasMessageContaining("DENIED");
+	}
+
+	@Test
+	void aDeferredEventIsNotProcessed() {
+		StateMachine<String, String> machine = answering(() -> Flux.just(
+				failed(answering(Flux::empty), ResultType.DEFERRED, new StateMachineException("planted"))));
+		assertThatThrownBy(() -> doSendEventAndAssertFailed(machine, "go", ERROR)).isInstanceOf(AssertionError.class);
+		StateMachine<String, String> completing = answering(
+				() -> Flux.just(result(answering(Flux::empty), ResultType.DEFERRED)));
+		assertThatThrownBy(() -> doSendEventAndAssertProcessed(completing, "go")).isInstanceOf(AssertionError.class)
+			.hasMessageContaining("DEFERRED");
+	}
+
+	@Test
+	void streamHelpersSendOneStream() {
+		List<List<String>> streams = new ArrayList<>();
+		Region<String, String> region = answering(Flux::empty);
+		StateMachine<String, String> machine = streamOnly(events -> events.collectList().flatMapMany(messages -> {
+			streams.add(messages.stream().map(Message::getPayload).toList());
+			return Flux.just(result(region, ResultType.ACCEPTED));
+		}));
+		doSendEventsAndConsumeAll(machine, "go", "next");
+		doSendEventsAndConsumeAllWithComplete(machine, "go", "next");
+		assertThat(streams).containsExactly(List.of("go", "next"), List.of("go", "next"));
+	}
+
 	private static List<BiConsumer<StateMachine<String, String>, String[]>> severalEvents() {
 		return List.of((m, events) -> doSendEventsAndAssertProcessed(m, events),
 				(m, events) -> doSendEventsAndAssertResults(m, accepts(m), events));
@@ -364,14 +397,19 @@ class TestUtilsEventHelperTests {
 			}
 			List<CompletableFuture<Void>> calls = new ArrayList<>();
 			for (Helper helper : helpers) {
-				// They never answer, block the calling thread, or consume the interrupt and never answer.
+				// They never answer, block the calling thread, consume the interrupt and never answer, or
+				// turn the interrupt into an assertion error.
 				StateMachine<String, String> silent = answering(Flux::never);
 				StateMachine<String, String> blocking = machine(c -> awaitForever());
 				StateMachine<String, String> stubborn = answering(() -> {
 					assertThatThrownBy(TestUtilsEventHelperTests::awaitForever);
 					return Flux.never();
 				});
-				for (StateMachine<String, String> machine : List.of(silent, blocking, stubborn)) {
+				StateMachine<String, String> asserting = answering(() -> {
+					assertThatCode(TestUtilsEventHelperTests::awaitForever).doesNotThrowAnyException();
+					return Flux.never();
+				});
+				for (StateMachine<String, String> machine : List.of(silent, blocking, stubborn, asserting)) {
 					calls.add(CompletableFuture.runAsync(() -> {
 						assertThatThrownBy(() -> helper.call().accept(machine)).as(helper.name())
 							.isInstanceOf(AssertionError.class)
@@ -460,6 +498,19 @@ class TestUtilsEventHelperTests {
 		StateMachine<String, String> machine = machine(c -> {});
 		doSendEventsAndAssertProcessed(machine, "go", "next");
 		return machine;
+	}
+
+	/** A double that supports only a stream of events. */
+	@SuppressWarnings("unchecked")
+	private static StateMachine<String, String> streamOnly(
+			Function<Flux<Message<String>>, Flux<StateMachineEventResult<String, String>>> dispatch) {
+		return (StateMachine<String, String>) Proxy.newProxyInstance(StateMachine.class.getClassLoader(),
+				new Class<?>[] { StateMachine.class }, (proxy, method, args) -> {
+					if (method.getName().equals("sendEvents")) {
+						return dispatch.apply((Flux<Message<String>>) args[0]);
+					}
+					throw new UnsupportedOperationException(method.getName());
+				});
 	}
 
 	/** A region that equals every other region made here. */
