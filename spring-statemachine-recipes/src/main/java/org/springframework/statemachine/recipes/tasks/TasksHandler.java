@@ -21,6 +21,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
@@ -837,6 +838,7 @@ public class TasksHandler {
 		// TODO: should try to find a common way to build context and
 		//       not do tweaks here.
 		private final StateMachinePersist<String, String, Void> persist;
+		private final ReentrantLock recordLock = new ReentrantLock();
 		private DefaultStateMachineContext<String, String> currentContext;
 		private State<String, String> currentContextState;
 		private final List<StateMachineContext<String, String>> childs = new ArrayList<StateMachineContext<String, String>>();
@@ -845,10 +847,8 @@ public class TasksHandler {
 			this.persist = persist;
 		}
 
-		// Task regions change state in parallel. Update and write the shared record together,
-		// otherwise a task can be lost or an older record can be written last.
 		@Override
-		public synchronized void preStateChange(State<String, String> state, Message<String> message,
+		public void preStateChange(State<String, String> state, Message<String> message,
 				Transition<String, String> transition, StateMachine<String, String> stateMachine,
 				StateMachine<String, String> rootStateMachine) {
 
@@ -856,6 +856,27 @@ public class TasksHandler {
 			if (state == null || (state.getPseudoState() != null && state.getPseudoState().getKind() != PseudoStateKind.INITIAL)) {
 				return;
 			}
+
+			// Task regions change state in parallel. Update and write the shared record together,
+			// otherwise a task can be lost or an older record can be written last. A region that is
+			// cancelled while it waits must not write after the machine has stopped.
+			if (!recordLock.tryLock()) {
+				try {
+					recordLock.lockInterruptibly();
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					throw new StateMachineException("Cancelled before persisting", e);
+				}
+			}
+			try {
+				updateAndWrite(state, message, transition, stateMachine);
+			} finally {
+				recordLock.unlock();
+			}
+		}
+
+		private void updateAndWrite(State<String, String> state, Message<String> message,
+				Transition<String, String> transition, StateMachine<String, String> stateMachine) {
 
 			// track root state here and update childs
 			if (currentContext != null && StateMachineUtils.isSubstate(currentContextState, state)) {
