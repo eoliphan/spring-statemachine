@@ -14,7 +14,7 @@ Keep the unchanged production baseline revision and the test harness revision di
 
 ## Verification matrix on `e8ef0762`
 
-Every scenario starts in `S1`, enters `S2` on an accepted `E1`, defines a triggerless transition `S2 -> S3` with a transition effect counter, counts parent exits (`stateExited` listener callback and `stateExit` action), completion transitions and transition effects separately, checks bounded pre-final stability (`350 ms`), requires every part of the completion to come after every prerequisite in serial and concurrent releases, and checks bounded post-final count stability (`400 ms`).
+`orthogonalWithActivityReleaseRegionsFirstPrematureExitDiagnostic` stops before the final release, so it has no ordering or post-final check. Every other scenario starts in `S1`, enters `S2` on an accepted `E1`, defines a triggerless transition `S2 -> S3` with a transition effect counter, counts parent exits (`stateExited` listener callback and `stateExit` action), the start and the end of the completion transition and its effects separately, checks bounded pre-final stability (`350 ms`), requires every part of the completion to come after every prerequisite in serial and concurrent releases, and checks bounded post-final count stability (`400 ms`).
 
 A child prerequisite is recorded by the entry action of the child's end state. An activity records its own end. Both are recorded when they happen, not when the test asks for them.
 
@@ -101,9 +101,10 @@ D1 is tracked in #104. D2 and D3 are tracked in #103. The owner chose the compat
 
 ## Planted faults
 
-Each fault was planted alone in `AbstractState` in an isolated copy, with the focused ordinary command.
+Each fault was planted alone in `AbstractState` or `AbstractStateMachine` in an isolated copy, with the focused ordinary command.
 
 | Fault | Result |
 | --- | --- |
 | The parent completes after the first region ends | `4` of `12` failed, including the concurrent release |
 | The state completes before its activity runs | `2` of `12` failed |
+| The parent transition starts after the first region ends, and its effect waits for the second region | `5` of `12` failed, including all four new two-region tests |

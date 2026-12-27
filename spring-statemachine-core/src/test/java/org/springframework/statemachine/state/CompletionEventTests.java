@@ -1,5 +1,5 @@
 /*
- * Copyright 2019-2020 the original author or authors.
+ * Copyright 2019-2026 the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -583,6 +583,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 		assertThat(activeIds(machine)).containsExactlyInAnyOrderElementsOf(expectedIds);
 		assertThat(observer.parentExits()).isZero();
 		assertThat(observer.parentExitActions()).isZero();
+		assertThat(observer.completionStarts()).isZero();
 		assertThat(observer.completionTransitions()).isZero();
 		assertThat(observer.transitionEffects()).isZero();
 	}
@@ -606,11 +607,12 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			assertThat(activeIds(machine)).containsExactly("S3");
 			assertThat(observer.parentExits()).isEqualTo(1);
 			assertThat(observer.parentExitActions()).isEqualTo(1);
+			assertThat(observer.completionStarts()).isEqualTo(1);
 			assertThat(observer.completionTransitions()).isEqualTo(1);
 			assertThat(observer.transitionEffects()).isEqualTo(1);
 		});
 		List<String> timeline = observer.timeline();
-		List<String> completion = List.of("parent-exit", "parent-exit-action", "completion-transition",
+		List<String> completion = List.of("completion-started", "parent-exit", "parent-exit-action", "completion-transition",
 				"transition-effect", "target-entered");
 		assertThat(timeline).as("each step happens once").doesNotHaveDuplicates()
 			.contains(prerequisites).containsAll(completion);
@@ -738,6 +740,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 		private final String targetId;
 		private final AtomicInteger parentExits = new AtomicInteger();
 		private final AtomicInteger parentExitActions = new AtomicInteger();
+		private final AtomicInteger completionStarts = new AtomicInteger();
 		private final AtomicInteger completionTransitions = new AtomicInteger();
 		private final AtomicInteger transitionEffects = new AtomicInteger();
 		private final CountDownLatch targetEntered = new CountDownLatch(1);
@@ -757,15 +760,27 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 		}
 
 		@Override
+		public void transitionStarted(Transition<String, String> transition) {
+			if (isCompletion(transition)) {
+				timeline.add("completion-started");
+				completionStarts.incrementAndGet();
+			}
+		}
+
+		@Override
 		public void transition(Transition<String, String> transition) {
-			if (transition != null
-					&& transition.getSource() != null
-					&& transition.getTarget() != null
-					&& parentId.equals(transition.getSource().getId())
-					&& targetId.equals(transition.getTarget().getId())) {
+			if (isCompletion(transition)) {
 				timeline.add("completion-transition");
 				completionTransitions.incrementAndGet();
 			}
+		}
+
+		private boolean isCompletion(Transition<String, String> transition) {
+			return transition != null
+					&& transition.getSource() != null
+					&& transition.getTarget() != null
+					&& parentId.equals(transition.getSource().getId())
+					&& targetId.equals(transition.getTarget().getId());
 		}
 
 		@Override
@@ -804,6 +819,10 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 
 		int parentExitActions() {
 			return parentExitActions.get();
+		}
+
+		int completionStarts() {
+			return completionStarts.get();
 		}
 
 		int completionTransitions() {
