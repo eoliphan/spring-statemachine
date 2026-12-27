@@ -23,13 +23,20 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Supplier;
 
+import org.aopalliance.intercept.MethodInterceptor;
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.aop.Advisor;
+import org.springframework.aop.support.DefaultPointcutAdvisor;
+import org.springframework.aop.support.NameMatchMethodPointcut;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Role;
+import org.springframework.core.Ordered;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.annotation.Secured;
@@ -139,7 +146,7 @@ public class ActionSecurityTests {
 
 	private Observation send(String label, Events event, Authentication auth) {
 		return runAs(auth, () -> {
-			int a0 = audit.attempts.size(), e0 = audit.effects.size();
+			int a0 = audit.attempts.size(), e0 = audit.effects.size(), d0 = audit.denials.size();
 			List<StateMachineEventResult<States, Events>> results = machine
 					.sendEvent(Mono.just(MessageBuilder.withPayload(event).build()))
 					.doOnSubscribe(s -> audit.trace.add(label + ":subscribe"))
@@ -156,7 +163,8 @@ public class ActionSecurityTests {
 					.materialize().block(TIMEOUT);
 			List<States> dest = machine.getState() == null ? List.of() : List.copyOf(machine.getState().getIds());
 			return new Observation(terminal, List.copyOf(audit.attempts.subList(a0, audit.attempts.size())),
-					List.copyOf(audit.effects.subList(e0, audit.effects.size())), dest);
+					List.copyOf(audit.effects.subList(e0, audit.effects.size())),
+					List.copyOf(audit.denials.subList(d0, audit.denials.size())), dest);
 		});
 	}
 
@@ -180,9 +188,10 @@ public class ActionSecurityTests {
 				softly.assertThat(obs.effects).as("%s unauthorized effects", label).isEmpty();
 				softly.assertThat(obs.terminal != null && obs.terminal.isOnError())
 						.as("%s denied complete() terminal=%s", label, obs.terminal).isTrue();
-				softly.assertThat(hasCause(obs.terminal != null ? obs.terminal.getThrowable() : null,
-						AccessDeniedException.class))
-						.as("%s AccessDeniedException cause terminal=%s", label, obs.terminal).isTrue();
+				softly.assertThat(obs.denials).as("%s denials from the proxy", label).hasSize(1)
+						.allSatisfy(denial -> assertThat(denial).isInstanceOf(AccessDeniedException.class));
+				softly.assertThat(obs.denials).as("%s denial in the causes of terminal=%s", label, obs.terminal)
+						.allMatch(denial -> hasCause(obs.terminal != null ? obs.terminal.getThrowable() : null, denial));
 			}
 		});
 	}
@@ -206,9 +215,9 @@ public class ActionSecurityTests {
 		return auth != null ? auth.getName() : "<none>";
 	}
 
-	private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {
+	private static boolean hasCause(Throwable error, Throwable expected) {
 		for (Throwable cur = error; cur != null; cur = cur.getCause()) {
-			if (type.isInstance(cur)) return true;
+			if (cur == expected) return true;
 			if (cur.getCause() == cur) break;
 		}
 		return false;
@@ -217,14 +226,39 @@ public class ActionSecurityTests {
 	@Configuration
 	@EnableMethodSecurity(securedEnabled = true)
 	public static class Config1 {
-		@Bean ActionAudit actionAudit() { return new ActionAudit(); }
+		@Bean static ActionAudit actionAudit() { return new ActionAudit(); }
 		@Bean Action<States, Events> securedAction(ActionAudit audit) { return new SecuredAction(audit); }
+
+		// Runs before the security check, on the same proxy, so it also sees denied calls. The machine gets the
+		// secured bean itself. A wrapper around the bean would hide a machine that bypasses the proxy.
+		@Bean
+		@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
+		static Advisor attemptRecorder(ActionAudit audit) {
+			var pointcut = new NameMatchMethodPointcut();
+			pointcut.setClassFilter(SecuredAction.class::isAssignableFrom);
+			pointcut.setMappedName("execute");
+			MethodInterceptor recorder = invocation -> {
+				audit.attempts.add(new Call(currentPrincipal(), Thread.currentThread()));
+				audit.trace.add("proxy:attempt");
+				try {
+					Object result = invocation.proceed();
+					audit.trace.add("proxy:returned");
+					return result;
+				} catch (RuntimeException ex) {
+					audit.denials.add(ex);
+					audit.trace.add("proxy:threw");
+					throw ex;
+				}
+			};
+			var advisor = new DefaultPointcutAdvisor(pointcut, recorder);
+			advisor.setOrder(Ordered.HIGHEST_PRECEDENCE);
+			return advisor;
+		}
 	}
 
 	@Configuration
 	@EnableStateMachine
 	public static class Config2 extends EnumStateMachineConfigurerAdapter<States, Events> {
-		@Autowired ActionAudit audit;
 		@Autowired Action<States, Events> securedAction;
 
 		@Override
@@ -234,18 +268,7 @@ public class ActionSecurityTests {
 
 		@Override
 		public void configure(StateMachineStateConfigurer<States, Events> states) throws Exception {
-			Action<States, Events> entry = context -> {
-				audit.attempts.add(new Call(currentPrincipal(), Thread.currentThread()));
-				audit.trace.add("proxy:attempt");
-				try {
-					securedAction.execute(context);
-					audit.trace.add("proxy:returned");
-				} catch (RuntimeException ex) {
-					audit.trace.add("proxy:threw");
-					throw ex;
-				}
-			};
-			states.withStates().initial(States.S0).state(States.S0).state(States.S1, entry, null);
+			states.withStates().initial(States.S0).state(States.S0).state(States.S1, securedAction, null);
 		}
 
 		@Override
@@ -259,11 +282,13 @@ public class ActionSecurityTests {
 	public enum States { S0, S1 }
 	public enum Events { A, B }
 	record Call(String principal, Thread thread) {}
-	record Observation(Signal<Void> terminal, List<Call> attempts, List<Call> effects, List<States> destination) {}
+	record Observation(Signal<Void> terminal, List<Call> attempts, List<Call> effects, List<Throwable> denials,
+			List<States> destination) {}
 
 	static class ActionAudit {
 		final List<Call> attempts = new CopyOnWriteArrayList<>();
 		final List<Call> effects = new CopyOnWriteArrayList<>();
+		final List<Throwable> denials = new CopyOnWriteArrayList<>();
 		final List<String> trace = new CopyOnWriteArrayList<>();
 	}
 
