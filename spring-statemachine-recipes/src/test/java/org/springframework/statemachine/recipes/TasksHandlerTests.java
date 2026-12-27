@@ -21,8 +21,11 @@ import static org.springframework.statemachine.TestUtils.doStartAndAssert;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
@@ -30,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.statemachine.StateContext;
 import org.springframework.statemachine.StateMachine;
 import org.springframework.statemachine.StateMachineContext;
+import org.springframework.statemachine.StateMachinePersist;
 import org.springframework.statemachine.listener.StateMachineListenerAdapter;
 import org.springframework.statemachine.recipes.tasks.TasksHandler;
 import org.springframework.statemachine.recipes.tasks.TasksHandler.TasksListenerAdapter;
@@ -392,6 +396,46 @@ public class TasksHandlerTests {
 				assertThat(context.getChilds().size()).isEqualTo(0);
 			}
 		}
+	}
+
+	@Test
+	public void testPersistWritesEachParallelTaskOnceAndInOrder() throws InterruptedException {
+		List<String> writes = new CopyOnWriteArrayList<>();
+		AtomicInteger writers = new AtomicInteger();
+		AtomicBoolean overlapped = new AtomicBoolean();
+		CountDownLatch ready = new CountDownLatch(1);
+		StateMachinePersist<String, String, Void> persist = new StateMachinePersist<>() {
+
+			@Override
+			public void write(StateMachineContext<String, String> context, Void contextObj) throws Exception {
+				overlapped.compareAndSet(false, writers.incrementAndGet() > 1);
+				// Leave time for the other task regions to reach the record.
+				Thread.sleep(200);
+				writes.add(context.getState() + context.getChilds().size());
+				writers.decrementAndGet();
+				if (TasksHandler.STATE_READY.equals(context.getState())) {
+					ready.countDown();
+				}
+			}
+
+			@Override
+			public StateMachineContext<String, String> read(Void contextObj) {
+				return null;
+			}
+		};
+		TasksHandler handler = TasksHandler.builder()
+			.task("1", () -> {})
+			.task("2", () -> {})
+			.task("3", () -> {})
+			.persist(persist)
+			.build();
+		doStartAndAssert(handler.getStateMachine());
+
+		handler.runTasks();
+
+		assertThat(ready.await(10, TimeUnit.SECONDS)).as("final write, after %s", writes).isTrue();
+		assertThat(overlapped).isFalse();
+		assertThat(writes).containsExactly("TASKS0", "TASKS1", "TASKS2", "TASKS3", "READY0");
 	}
 
 	@Test

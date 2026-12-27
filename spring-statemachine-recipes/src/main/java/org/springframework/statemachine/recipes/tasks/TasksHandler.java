@@ -845,8 +845,10 @@ public class TasksHandler {
 			this.persist = persist;
 		}
 
+		// Task regions change state in parallel. Update and write the shared record together,
+		// otherwise a task can be lost or an older record can be written last.
 		@Override
-		public void preStateChange(State<String, String> state, Message<String> message,
+		public synchronized void preStateChange(State<String, String> state, Message<String> message,
 				Transition<String, String> transition, StateMachine<String, String> stateMachine,
 				StateMachine<String, String> rootStateMachine) {
 
