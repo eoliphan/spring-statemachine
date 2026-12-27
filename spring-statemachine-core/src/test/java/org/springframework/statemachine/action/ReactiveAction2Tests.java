@@ -16,7 +16,7 @@
 package org.springframework.statemachine.action;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.statemachine.TestUtils.doSendEventsAndConsumeAllWithComplete;
+import static org.springframework.statemachine.TestUtils.doSendEventsAndAssertProcessed;
 import static org.springframework.statemachine.TestUtils.doStartAndAssert;
 import static org.springframework.statemachine.TestUtils.resolveMachine;
 
@@ -56,7 +56,7 @@ public class ReactiveAction2Tests extends AbstractStateMachineTests {
 
 		TestCountAction testAction3 = context.getBean("testAction3", TestCountAction.class);
 		TestCountAction testAction4 = context.getBean("testAction4", TestCountAction.class);
-		doSendEventsAndConsumeAllWithComplete(machine, TestEvents.E1, TestEvents.E2);
+		doSendEventsAndAssertProcessed(machine, TestEvents.E1, TestEvents.E2);
 		assertThat(testAction3.latch.await(6, TimeUnit.SECONDS)).isTrue();
 		assertThat(testAction4.latch.await(6, TimeUnit.SECONDS)).isTrue();
 		assertThat(testAction4.time.get() - testAction3.time.get()).isGreaterThan(1000);

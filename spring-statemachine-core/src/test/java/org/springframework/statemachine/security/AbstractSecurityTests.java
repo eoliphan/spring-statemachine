@@ -16,14 +16,16 @@
 package org.springframework.statemachine.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.statemachine.TestUtils.doSendEventAndConsumeAll;
-import static org.springframework.statemachine.TestUtils.doSendEventAndConsumeResultAsDenied;
+import static org.springframework.statemachine.TestUtils.doSendEventAndAssertProcessed;
+import static org.springframework.statemachine.TestUtils.doSendEventAndAssertResults;
 
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import org.springframework.statemachine.AbstractStateMachineTests;
 import org.springframework.statemachine.StateMachine;
+import org.springframework.statemachine.StateMachineEventResult.ResultType;
 import org.springframework.statemachine.config.StateMachineBuilder;
 import org.springframework.statemachine.config.StateMachineBuilder.Builder;
 import org.springframework.statemachine.config.builders.StateMachineConfigurationConfigurer;
@@ -41,7 +43,7 @@ public abstract class AbstractSecurityTests extends AbstractStateMachineTests {
 		assertThat(machine.getState().getIds()).containsOnly(States.S0);
 
 		listener.reset(1);
-		doSendEventAndConsumeAll(machine, Events.A);
+		doSendEventAndAssertProcessed(machine, Events.A);
 		assertThat(listener.stateChangedLatch.await(2, TimeUnit.SECONDS)).isTrue();
 		assertThat(listener.stateChangedCount).isEqualTo(1);
 		assertThat(machine.getState().getIds()).containsOnly(States.S1);
@@ -53,7 +55,7 @@ public abstract class AbstractSecurityTests extends AbstractStateMachineTests {
 		assertThat(machine.getState().getIds()).containsOnly(States.S0);
 
 		listener.reset(1);
-		doSendEventAndConsumeAll(machine, Events.A);
+		doSendEventAndAssertResults(machine, Events.A, Map.of(machine, ResultType.DENIED));
 		assertThat(listener.stateChangedLatch.await(2, TimeUnit.SECONDS)).isFalse();
 		assertThat(listener.stateChangedCount).isZero();
 		assertThat(machine.getState().getIds()).containsOnly(States.S0);
@@ -65,7 +67,7 @@ public abstract class AbstractSecurityTests extends AbstractStateMachineTests {
 		assertThat(machine.getState().getIds()).containsOnly(States.S0);
 
 		listener.reset(1);
-		doSendEventAndConsumeResultAsDenied(machine, Events.A);
+		doSendEventAndAssertResults(machine, Events.A, Map.of(machine, ResultType.DENIED));
 		assertThat(listener.stateChangedLatch.await(2, TimeUnit.SECONDS)).isFalse();
 		assertThat(listener.stateChangedCount).isZero();
 		assertThat(machine.getState().getIds()).containsOnly(States.S0);

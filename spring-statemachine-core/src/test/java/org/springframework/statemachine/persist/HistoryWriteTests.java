@@ -16,7 +16,7 @@
 package org.springframework.statemachine.persist;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.statemachine.TestUtils.doSendEventsAndConsumeAllWithComplete;
+import static org.springframework.statemachine.TestUtils.doSendEventAndAssertProcessed;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -32,6 +32,7 @@ import org.junit.jupiter.api.TestReporter;
 import org.springframework.messaging.Message;
 import org.springframework.statemachine.StateMachine;
 import org.springframework.statemachine.StateMachineContext;
+import org.springframework.statemachine.StateMachineEventResult.ResultType;
 import org.springframework.statemachine.config.StateMachineBuilder;
 import org.springframework.statemachine.config.configurers.StateConfigurer.History;
 import org.springframework.statemachine.state.AbstractState;
@@ -99,7 +100,7 @@ class HistoryWriteTests {
 
 			// Noninitial change: open S2/S22 so H2 remembers S22.
 			int writesBeforeOpen = store.writes.size();
-			doSendEventsAndConsumeAllWithComplete(machine, "open");
+			doSendEventAndAssertProcessed(machine, "open", Map.of(machine, ResultType.ACCEPTED));
 			assertThat(machine.getState().getIds()).containsExactlyInAnyOrder("S2", "S22");
 			var s2Child = submachine(machine, "S2");
 			assertThat(remembered(s2Child)).isEqualTo("S22");
@@ -135,7 +136,8 @@ class HistoryWriteTests {
 			// Sibling switch: S2 -> S3 with child initialization to S31.
 			int writesBeforeSwitch = store.writes.size();
 			int callsBeforeSwitch = store.calls.size();
-			doSendEventsAndConsumeAllWithComplete(machine, "switch");
+			doSendEventAndAssertProcessed(machine, "switch",
+					Map.of(s2Child, ResultType.DENIED, machine, ResultType.ACCEPTED));
 			assertThat(machine.getState().getIds()).containsExactlyInAnyOrder("S3", "S31");
 			assertThat(remembered(s2Child)).isEqualTo("S22");
 
