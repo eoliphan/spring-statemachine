@@ -946,6 +946,46 @@ class VerifyRequiredCasesCommandTests(unittest.TestCase):
             file_res = run_verifier(not_a_dir, manifest=write_fixture_manifest(root))
             self.assertEqual(file_res.returncode, 2, msg=file_res.stdout + file_res.stderr)
 
+    def test_invalid_utf8_manifest_exits_two_with_concise_diagnostic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "invalid-utf8.json"
+            manifest.write_bytes(b'{"stores":{"memory":{"class":"Example","cases":["a\xff"]}}}')
+            result = run_verifier(root, manifest=manifest)
+            with self.subTest("status"):
+                self.assertEqual(result.returncode, 2, msg=result.stdout + result.stderr)
+            with self.subTest("diagnostic"):
+                lines = result.stderr.splitlines()
+                self.assertEqual(len(lines), 1, msg=result.stderr)
+                self.assertRegex(lines[0], r"(?i)invalid\s+utf-8")
+                self.assertIn(str(manifest), lines[0])
+                self.assertNotIn("json", lines[0].replace(str(manifest), "").lower())
+                self.assertNotIn("unicodedecodeerror", lines[0].lower())
+            with self.subTest("no_traceback"):
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("Traceback", result.stdout)
+
+    def test_malformed_json_and_missing_manifests_exit_two(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            malformed = root / "malformed.json"
+            malformed.write_text("{not valid json", encoding="utf-8")
+            missing = root / "missing.json"
+            cases = [
+                ("malformed_json", malformed, "invalid json", "not found"),
+                ("missing_manifest", missing, "not found", "invalid json"),
+            ]
+            for label, manifest, expected, forbidden in cases:
+                result = run_verifier(root, manifest=manifest)
+                with self.subTest(case=label, check="status"):
+                    self.assertEqual(result.returncode, 2, msg=result.stdout + result.stderr)
+                with self.subTest(case=label, check="diagnostic"):
+                    self.assertIn(expected, result.stderr.lower())
+                    self.assertIn(str(manifest), result.stderr)
+                    self.assertNotIn(forbidden, result.stderr.lower())
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertNotIn("Traceback", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
