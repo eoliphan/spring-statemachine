@@ -73,4 +73,8 @@ LegacyContextFixtureTests pins two original Base64 records from `f3e75af2`, a cu
 
 `AcquisitionContract` injects write failures inside `recordWrite` before adapter delegation with no changes to the memory, JPA, Redis or MongoDB adapters. On `b7a03543`, all four stores behaved identically: the ordinary path honored the failed-write veto (`[S1]`, zero entry effects), while the choice path established `C1` with its entry effect and the history path established `[S2, S22]` and overwrote the stored `S3 {S2=S22}` record with child initial `S21 {null=S22}`. See [failed-write veto replays](failed-write-veto-replays.md) for full counts, traces, compatibility notes and bounded failing replays.
 
+### Composite completion (#26 → #58)
+
+`CompletionEventTests` replaces the empty submachine-with-activity method with discovered, bounded gated tests across simple, single-region submachine and two-region orthogonal states (with and without parent `stateDo`, across sequential, reverse, concurrent and parallel execution orders). On `e8ef0762`, the simple-state control and all two-region orthogonal-without-activity cases wait for all prerequisites and complete once (`1` parent exit, `1` completion transition, `1` transition effect). Single-region submachines complete prematurely on entering non-end initial state `S21`, and both `StateMachineState` and `RegionState` drop configured `stateDo` actions so parent activities never start. See [composite completion replays](composite-completion-replays.md) for full counts, root causes, compatibility notes and bounded failing replays.
+
 See the [model experiments](../models/README.md) for #12 and #14, including deliberately failing controls and remaining Java coverage.
