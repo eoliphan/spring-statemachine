@@ -89,10 +89,6 @@ public abstract class AcquisitionContract {
 		return List.of();
 	}
 
-	protected boolean honorsDistinctContextKey() {
-		return true;
-	}
-
 	protected final void recordWrite(String key, String state) {
 		String destination = String.valueOf(state);
 		increment(attemptedWrites, destination);
@@ -956,19 +952,17 @@ public abstract class AcquisitionContract {
 						+ "readId=[%s] readOther=[%s]",
 				orderId, id, other, keys, formatContext(readId), formatContext(readOther)));
 
-		if (honorsDistinctContextKey() || readOther != null) {
-			assertThat(keys).hasSize(2);
-			assertRecord(readOther, "S1", Map.of(), orderId);
-			assertRecord(readId, "S3", Map.of("S2", "S22"), orderId);
-			restoreSilently("S3", orderId, () -> recoveryService.acquireStateMachine(id));
-		}
-		else {
-			// The store has a key defect (#101) and wrote the checkpoint over the live record. Require only that the
-			// checkpoint was not lost. The strict rule for this store is in the #54 replay.
-			assertThat(keys).hasSize(1);
-			assertRecord(readId, "S1", Map.of(), orderId);
-			restoreSilently("S1", orderId, () -> recoveryService.acquireStateMachine(id));
-		}
+		assertThat(keys).hasSize(2);
+		assertRecord(readOther, "S1", Map.of(), orderId);
+		assertRecord(readId, "S3", Map.of("S2", "S22"), orderId);
+		restoreSilently("S3", orderId, () -> recoveryService.acquireStateMachine(id));
+
+		// Each key keeps its own record when the other one is written again.
+		store.write(readOther, id);
+		store.write(readId, other);
+		assertThat(actualStoredKeys()).hasSize(2);
+		assertRecord(store.read(id), "S1", Map.of(), orderId);
+		assertRecord(store.read(other), "S3", Map.of("S2", "S22"), orderId);
 	}
 
 	private final class ObservingRuntimePersister implements StateMachineRuntimePersister<String, String, String> {

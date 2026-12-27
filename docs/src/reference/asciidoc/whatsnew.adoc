@@ -95,3 +95,7 @@ state machine security need the Spring Security access module (see <<sm-security
 
 Directly constructed machines now detect shallow history during initialization.
 Redis context repositories reuse Kryo instances across threads within each repository.
+
+A JPA write now uses the caller's key as the primary key instead of the machine ID.
+This changes only writes whose key differs from the machine ID
+(see <<sm-repository-persistence-jpa>>).

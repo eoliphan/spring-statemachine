@@ -220,6 +220,20 @@ include::samples/DocsJpaRepositorySampleTests1.java[tags=snippetD]
 ----
 ====
 
+A write uses the context object that you pass as the primary key, which is the
+`machine_id` column. The runtime persister passes the machine ID. If you save
+the same machine under another key, that key has its own row, and the machine ID
+stays inside the serialized context.
+
+[NOTE]
+====
+Before 5.0, a JPA write ignored the key and always used the machine ID. A record
+that was saved with a different key is therefore stored under the machine ID, and
+it can be the last record that was written for that machine. It is not moved. To
+use it, read it with the machine ID. Records whose key equals the machine ID are
+not affected.
+====
+
 [[sm-repository-persistence-redis]]
 ==== Redis
 

@@ -80,7 +80,8 @@ public class JpaRepositoryStateMachinePersist<S, E> extends RepositoryStateMachi
 	@Override
 	protected JpaRepositoryStateMachine build(StateMachineContext<S, E> context, Object contextObj, byte[] serialisedContext) {
 		JpaRepositoryStateMachine jpaRepositoryStateMachine = new JpaRepositoryStateMachine();
-		jpaRepositoryStateMachine.setMachineId(context.getId());
+		// The caller's key is the primary key, as in read. The machine id stays in the serialised context.
+		jpaRepositoryStateMachine.setMachineId(contextObj != null ? contextObj.toString() : context.getId());
 		jpaRepositoryStateMachine.setState(context.getState() != null ? context.getState().toString() : null);
 		jpaRepositoryStateMachine.setStateMachineContext(serialisedContext);
 		return jpaRepositoryStateMachine;
