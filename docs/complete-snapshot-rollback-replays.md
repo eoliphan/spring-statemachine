@@ -196,7 +196,7 @@ Each comparison covers the active states and entry actions of every step.
 
 ### Replay 6: Separate checkpoint key fails on JPA (3 grouped failures, #101)
 
-- **Repaired by #101**: these assertions are now part of the ordinary test, so this replay is historical. Run it only at the baseline revision.
+- **Repaired by #101**: these assertions are now part of the ordinary test, so this replay is historical. Run it at harness revision `468a84e6`, which contains the test and has the same production code as `e8ef0762`.
 - **Target test**: `AcquisitionContract.rollbackCheckpointUnderSeparateKeyRecordsStoreKeyHandling`
 - **Replay assertions** (insert before `if (honorsDistinctContextKey() || readOther != null)`):
 

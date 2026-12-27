@@ -45,7 +45,7 @@ class JpaRepositoryStateMachinePersistTests {
 
 	private final String machineId = "machine-" + UUID.randomUUID();
 
-	private final String key = "key-" + UUID.randomUUID();
+	private final String key = UUID.randomUUID().toString();
 
 	@AfterEach
 	void deleteRows() {
@@ -61,6 +61,16 @@ class JpaRepositoryStateMachinePersistTests {
 
 		assertRecord(machineId, "S2", "S22");
 		assertRecord(key, "S1", "S11");
+	}
+
+	@Test
+	void firstWriteUnderAKeyThatIsNotAStringLeavesTheMachineIdUnused() throws Exception {
+		UUID uuid = UUID.fromString(key);
+		persist.write(snapshot("S1", "S11"), uuid);
+
+		assertThat(persist.read(uuid)).isNotNull();
+		assertRecord(key, "S1", "S11");
+		assertThat(repository.findById(machineId)).isEmpty();
 	}
 
 	@Test
