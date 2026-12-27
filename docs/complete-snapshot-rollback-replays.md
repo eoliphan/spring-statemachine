@@ -51,6 +51,8 @@ Memory, JPA, Redis and MongoDB produced identical behavioral outcomes for in-pla
 
 Writing the older complete snapshot (`context.getId() == id`, `state=S1`, `history={}`, `orderId="order-<uuid>"`) under separate key `other` exposes a key-handling discrepancy in JPA. Ordinary tests require the written `S1 {}` snapshot with `orderId` to remain readable on every store (preventing silent write loss) and require full two-key isolation on key-honoring stores (memory, Redis and MongoDB); strict JPA key isolation is verified in Replay 6.
 
+**Repaired by #101.** JPA now writes under the caller's key. The ordinary test requires two isolated keys on every store. The table below records the results before the repair.
+
 | Store | Actual stored keys after `store.write(olderSnapshot, other)` | Independent read `store.read(id)` | Independent read `store.read(other)` | Fresh acquisition of `id` |
 | --- | --- | --- | --- | --- |
 | Memory | `memory:<id>(machineId=<id>,state=S3)`, `memory:<other>(machineId=<id>,state=S1)` | `<id> S3 {S2=S22} orderId=<orderId>` | `<id> S1 {} orderId=<orderId>` | `[S3]`, `orderId=<orderId>` |
@@ -194,6 +196,7 @@ Each comparison covers the active states and entry actions of every step.
 
 ### Replay 6: Separate checkpoint key fails on JPA (3 grouped failures, #101)
 
+- **Repaired by #101**: these assertions are now part of the ordinary test, so this replay is historical. Run it only at the baseline revision.
 - **Target test**: `AcquisitionContract.rollbackCheckpointUnderSeparateKeyRecordsStoreKeyHandling`
 - **Replay assertions** (insert before `if (honorsDistinctContextKey() || readOther != null)`):
 
