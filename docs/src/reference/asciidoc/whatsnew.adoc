@@ -99,3 +99,12 @@ Redis context repositories reuse Kryo instances across threads within each repos
 A JPA write now uses the caller's key as the primary key instead of the machine ID.
 This changes only writes whose key differs from the machine ID
 (see <<sm-repository-persistence-jpa>>).
+
+With the default `CHILD` transition conflict policy, a parent state containing a
+single nested machine now waits for that nested machine to reach an end state
+before taking an anonymous transition out of the parent. Models whose nested
+machine has no reachable end state no longer leave the parent early; update them
+either by reaching a nested end state (or adding an explicit trigger to the
+parent transition) or by selecting `TransitionConflictPolicy.PARENT`. An
+asynchronous entry action on the nested end state can still run when the parent
+leaves (#116). See <<statemachine-config-commonsettings>>.

@@ -1012,7 +1012,7 @@ public abstract class AbstractStateMachine<S, E> extends StateMachineObjectSuppo
 		}));
 	}
 
-	private boolean shouldComplete() {
+	boolean shouldComplete() {
 		return StateMachineUtils.isPseudoState(currentState, PseudoStateKind.END);
 	}
 

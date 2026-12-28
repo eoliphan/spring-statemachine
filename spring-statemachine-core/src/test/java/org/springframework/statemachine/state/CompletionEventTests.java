@@ -23,6 +23,7 @@ import static org.springframework.statemachine.TestUtils.resolveMachine;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -69,10 +70,10 @@ import reactor.core.publisher.Mono;
 public class CompletionEventTests extends AbstractStateMachineTests {
 
 	private static final String DISCREPANCY_REPLAY_TAG = "discrepancy-replay";
-	private static final Duration BOUNDED_WAIT = Duration.ofSeconds(5);
-	private static final Duration ACTIVITY_START_WAIT = Duration.ofSeconds(2);
-	private static final Duration SETTLE_WINDOW = Duration.ofMillis(350);
-	private static final Duration STABILITY_WINDOW = Duration.ofMillis(400);
+	static final Duration BOUNDED_WAIT = Duration.ofSeconds(5);
+	static final Duration ACTIVITY_START_WAIT = Duration.ofSeconds(2);
+	static final Duration SETTLE_WINDOW = Duration.ofMillis(350);
+	static final Duration STABILITY_WINDOW = Duration.ofMillis(400);
 	private static final Duration POLL_INTERVAL = Duration.ofMillis(25);
 
 	@Override
@@ -214,9 +215,8 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 	}
 
 	@Test
-	@Tag(DISCREPANCY_REPLAY_TAG)
 	public void submachineWithoutActivityWaitsForChildEndState() throws Exception {
-		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		CompletionObserver observer = new CompletionObserver("S2", "S3", "S22");
 		StateMachine<String, String> machine = buildSubmachine(null, observer);
 		try {
 			startBounded(machine);
@@ -226,7 +226,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S21"), SETTLE_WINDOW);
 
 			sendAndRequireAccepted(machine, "E_CHILD");
-			assertSingleCompletion(machine, observer, "child-end:S22");
+			assertSingleCompletion(machine, observer, "child-end:S22", "state-entered:S22");
 		} finally {
 			stopBounded(machine);
 		}
@@ -234,7 +234,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 
 	@Test
 	public void orthogonalWithoutActivityReleaseFirstRegionThenSecond() throws Exception {
-		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		CompletionObserver observer = new CompletionObserver("S2", "S3", "S202", "S212");
 		StateMachine<String, String> machine = buildOrthogonalMachine(null, observer, RegionExecutionPolicy.SEQUENTIAL);
 		try {
 			startBounded(machine);
@@ -247,7 +247,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
 
 			sendAndRequireAccepted(machine, "E_R2");
-			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212");
+			assertSingleCompletion(machine, observer, "child-end:S202", "state-entered:S202", "child-end:S212", "state-entered:S212");
 		} finally {
 			stopBounded(machine);
 		}
@@ -255,7 +255,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 
 	@Test
 	public void orthogonalWithoutActivityReleaseSecondRegionThenFirst() throws Exception {
-		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		CompletionObserver observer = new CompletionObserver("S2", "S3", "S202", "S212");
 		StateMachine<String, String> machine = buildOrthogonalMachine(null, observer, RegionExecutionPolicy.SEQUENTIAL);
 		try {
 			startBounded(machine);
@@ -268,7 +268,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S201", "S212"), SETTLE_WINDOW);
 
 			sendAndRequireAccepted(machine, "E_R1");
-			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212");
+			assertSingleCompletion(machine, observer, "child-end:S202", "state-entered:S202", "child-end:S212", "state-entered:S212");
 		} finally {
 			stopBounded(machine);
 		}
@@ -276,7 +276,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 
 	@Test
 	public void orthogonalWithoutActivityReleaseRegionsConcurrently() throws Exception {
-		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		CompletionObserver observer = new CompletionObserver("S2", "S3", "S202", "S212");
 		StateMachine<String, String> machine = buildOrthogonalMachine(null, observer, RegionExecutionPolicy.SEQUENTIAL);
 		try {
 			startBounded(machine);
@@ -288,7 +288,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			runConcurrently(
 					() -> sendAndRequireAccepted(machine, "E_R1"),
 					() -> sendAndRequireAccepted(machine, "E_R2"));
-			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212");
+			assertSingleCompletion(machine, observer, "child-end:S202", "state-entered:S202", "child-end:S212", "state-entered:S212");
 		} finally {
 			stopBounded(machine);
 		}
@@ -296,7 +296,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 
 	@Test
 	public void orthogonalWithoutActivityParallelPolicyWaitsForBothRegions() throws Exception {
-		CompletionObserver observer = new CompletionObserver("S2", "S3");
+		CompletionObserver observer = new CompletionObserver("S2", "S3", "S202", "S212");
 		StateMachine<String, String> machine = buildOrthogonalMachine(null, observer, RegionExecutionPolicy.PARALLEL);
 		try {
 			startBounded(machine);
@@ -311,7 +311,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S202", "S211"), SETTLE_WINDOW);
 
 			sendAndRequireAccepted(machine, "E_R2");
-			assertSingleCompletion(machine, observer, "child-end:S202", "child-end:S212");
+			assertSingleCompletion(machine, observer, "child-end:S202", "state-entered:S202", "child-end:S212", "state-entered:S212");
 		} finally {
 			stopBounded(machine);
 		}
@@ -547,15 +547,15 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 		return machine;
 	}
 
-	private static void startBounded(StateMachine<String, String> machine) {
+	static void startBounded(StateMachine<String, String> machine) {
 		machine.startReactively().block(BOUNDED_WAIT);
 	}
 
-	private static void stopBounded(StateMachine<String, String> machine) {
+	static void stopBounded(StateMachine<String, String> machine) {
 		machine.stopReactively().block(BOUNDED_WAIT);
 	}
 
-	private static List<ResultType> sendAndRequireAccepted(
+	static List<ResultType> sendAndRequireAccepted(
 			StateMachine<String, String> machine, String event) {
 		List<ResultType> results = machine.sendEvent(Mono.just(MessageBuilder.withPayload(event).build()))
 			.concatMap(result -> result.complete().thenReturn(result.getResultType()))
@@ -568,7 +568,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 		return results;
 	}
 
-	private static List<String> activeIds(StateMachine<String, String> machine) {
+	static List<String> activeIds(StateMachine<String, String> machine) {
 		State<String, String> state = machine.getState();
 		return state == null ? List.of() : List.copyOf(state.getIds());
 	}
@@ -578,7 +578,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			assertThat(activeIds(machine)).containsExactlyInAnyOrderElementsOf(expectedIds));
 	}
 
-	private static void assertActiveParentWithoutCompletion(
+	static void assertActiveParentWithoutCompletion(
 			StateMachine<String, String> machine, CompletionObserver observer, List<String> expectedIds) {
 		assertThat(activeIds(machine)).containsExactlyInAnyOrderElementsOf(expectedIds);
 		assertThat(observer.parentExits()).isZero();
@@ -586,9 +586,10 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 		assertThat(observer.completionStarts()).isZero();
 		assertThat(observer.completionTransitions()).isZero();
 		assertThat(observer.transitionEffects()).isZero();
+		assertThat(observer.targetEntries()).isZero();
 	}
 
-	private static void assertParentStaysActiveWithoutCompletion(StateMachine<String, String> machine,
+	static void assertParentStaysActiveWithoutCompletion(StateMachine<String, String> machine,
 			CompletionObserver observer, List<String> expectedIds, Duration settleWindow) {
 		assertActiveParentWithoutCompletion(machine, observer, expectedIds);
 		await().pollInterval(POLL_INTERVAL).during(settleWindow).atMost(BOUNDED_WAIT).untilAsserted(() ->
@@ -600,7 +601,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 	 * recorded by the entry action of its end state, and an activity records its own end. Both are therefore recorded
 	 * when they happen, also when the test releases them concurrently.
 	 */
-	private static void assertSingleCompletion(StateMachine<String, String> machine, CompletionObserver observer,
+	static void assertSingleCompletion(StateMachine<String, String> machine, CompletionObserver observer,
 			String... prerequisites) throws InterruptedException {
 		assertThat(observer.awaitTargetEntered(BOUNDED_WAIT)).isTrue();
 		await().pollInterval(POLL_INTERVAL).during(STABILITY_WINDOW).atMost(BOUNDED_WAIT).untilAsserted(() -> {
@@ -610,6 +611,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			assertThat(observer.completionStarts()).isEqualTo(1);
 			assertThat(observer.completionTransitions()).isEqualTo(1);
 			assertThat(observer.transitionEffects()).isEqualTo(1);
+			assertThat(observer.targetEntries()).isEqualTo(1);
 		});
 		List<String> timeline = observer.timeline();
 		List<String> completion = List.of("completion-started", "parent-exit", "parent-exit-action", "completion-transition",
@@ -661,7 +663,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 		ABORTED
 	}
 
-	private static final class ActivityGate implements Action<String, String> {
+	static final class ActivityGate implements Action<String, String> {
 
 		private final CompletionObserver observer;
 		private final CountDownLatch started = new CountDownLatch(1);
@@ -685,7 +687,9 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 				if (!signalled) {
 					outcome.compareAndSet(ActivityOutcome.PENDING, ActivityOutcome.EXPIRED);
 				} else if (releaseRequested.get()) {
-					outcome.compareAndSet(ActivityOutcome.PENDING, ActivityOutcome.RELEASED);
+					if (outcome.compareAndSet(ActivityOutcome.PENDING, ActivityOutcome.RELEASED)) {
+						observer.recordTimeline("activity-finished");
+					}
 				} else {
 					outcome.compareAndSet(ActivityOutcome.PENDING, ActivityOutcome.ABORTED);
 				}
@@ -693,7 +697,6 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 				outcome.compareAndSet(ActivityOutcome.PENDING, ActivityOutcome.INTERRUPTED);
 				Thread.currentThread().interrupt();
 			} finally {
-				observer.recordTimeline("activity-finished");
 				finished.countDown();
 			}
 		}
@@ -734,21 +737,25 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 		}
 	}
 
-	private static final class CompletionObserver extends StateMachineListenerAdapter<String, String> {
+	static final class CompletionObserver extends StateMachineListenerAdapter<String, String> {
 
 		private final String parentId;
 		private final String targetId;
+		private final Set<String> trackedEntries;
 		private final AtomicInteger parentExits = new AtomicInteger();
+		private final AtomicInteger totalParentExits = new AtomicInteger();
 		private final AtomicInteger parentExitActions = new AtomicInteger();
 		private final AtomicInteger completionStarts = new AtomicInteger();
 		private final AtomicInteger completionTransitions = new AtomicInteger();
 		private final AtomicInteger transitionEffects = new AtomicInteger();
-		private final CountDownLatch targetEntered = new CountDownLatch(1);
+		private final AtomicInteger targetEntries = new AtomicInteger();
+		private volatile CountDownLatch targetEntered = new CountDownLatch(1);
 		private final List<String> timeline = new CopyOnWriteArrayList<>();
 
-		CompletionObserver(String parentId, String targetId) {
+		CompletionObserver(String parentId, String targetId, String... trackedEntries) {
 			this.parentId = parentId;
 			this.targetId = targetId;
+			this.trackedEntries = Set.of(trackedEntries);
 		}
 
 		@Override
@@ -756,6 +763,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			if (state != null && parentId.equals(state.getId())) {
 				timeline.add("parent-exit");
 				parentExits.incrementAndGet();
+				totalParentExits.incrementAndGet();
 			}
 		}
 
@@ -777,6 +785,7 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 
 		private boolean isCompletion(Transition<String, String> transition) {
 			return transition != null
+					&& transition.getTrigger() == null
 					&& transition.getSource() != null
 					&& transition.getTarget() != null
 					&& parentId.equals(transition.getSource().getId())
@@ -785,10 +794,23 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 
 		@Override
 		public void stateEntered(State<String, String> state) {
+			if (state != null && trackedEntries.contains(state.getId())) {
+				timeline.add("state-entered:" + state.getId());
+			}
 			if (state != null && targetId.equals(state.getId())) {
 				timeline.add("target-entered");
+				targetEntries.incrementAndGet();
 				targetEntered.countDown();
 			}
+		}
+
+		void resetScope() {
+			for (AtomicInteger c : List.of(parentExits, parentExitActions, completionStarts, completionTransitions,
+					transitionEffects, targetEntries)) {
+				c.set(0);
+			}
+			targetEntered = new CountDownLatch(1);
+			timeline.clear();
 		}
 
 		void recordParentExitAction() {
@@ -817,6 +839,10 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 			return parentExits.get();
 		}
 
+		int totalParentExits() {
+			return totalParentExits.get();
+		}
+
 		int parentExitActions() {
 			return parentExitActions.get();
 		}
@@ -832,6 +858,10 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 		int transitionEffects() {
 			return transitionEffects.get();
 		}
+
+		int targetEntries() {
+			return targetEntries.get();
+		}
 	}
 
 	@Test
@@ -839,12 +869,15 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 		context.register(Config3.class);
 		context.refresh();
 		StateMachine<String,String> machine = resolveMachine(context);
+		List<String> events = recordOrderedEvents(machine);
 
 		doStartAndAssert(machine);
 		assertThat(machine.getState().getId()).isEqualTo("S1");
 
 		doSendEventAndConsumeAll(machine, "E1");
 		assertThat(machine.getState().getId()).isEqualTo("S3");
+		assertThat(events).containsSubsequence("enter:S21", "enter:S22", "enter:S23", "start:S2->S3", "enter:S3");
+		assertThat(events.stream().filter("start:S2->S3"::equals).count()).isEqualTo(1);
 	}
 
 	@Test
@@ -852,12 +885,33 @@ public class CompletionEventTests extends AbstractStateMachineTests {
 		context.register(Config5.class);
 		context.refresh();
 		StateMachine<String,String> machine = resolveMachine(context);
+		List<String> events = recordOrderedEvents(machine);
 
 		doStartAndAssert(machine);
 		assertThat(machine.getState().getId()).isEqualTo("S1");
 
 		doSendEventAndConsumeAll(machine, "E1");
 		assertThat(machine.getState().getId()).isEqualTo("S3");
+		assertThat(events).containsSubsequence("enter:S21", "enter:S22", "enter:S221", "enter:S222", "enter:S223",
+				"start:S22->S23", "enter:S23", "start:S2->S3", "enter:S3");
+		assertThat(events.stream().filter("start:S22->S23"::equals).count()).isEqualTo(1);
+		assertThat(events.stream().filter("start:S2->S3"::equals).count()).isEqualTo(1);
+	}
+
+	private static List<String> recordOrderedEvents(StateMachine<String, String> machine) {
+		List<String> events = new CopyOnWriteArrayList<>();
+		machine.addStateListener(new StateMachineListenerAdapter<String, String>() {
+			@Override
+			public void stateEntered(State<String, String> s) {
+				if (s != null) events.add("enter:" + s.getId());
+			}
+			@Override
+			public void transitionStarted(Transition<String, String> t) {
+				if (t != null && t.getSource() != null && t.getTarget() != null)
+					events.add("start:" + t.getSource().getId() + "->" + t.getTarget().getId());
+			}
+		});
+		return events;
 	}
 
 	@Test

@@ -41,6 +41,7 @@ import org.springframework.statemachine.StateContext.Stage;
 import org.springframework.statemachine.StateMachine;
 import org.springframework.statemachine.StateMachineException;
 import org.springframework.statemachine.StateMachineSystemConstants;
+import org.springframework.statemachine.state.AbstractState;
 import org.springframework.statemachine.state.JoinPseudoState;
 import org.springframework.statemachine.state.PseudoStateKind;
 import org.springframework.statemachine.state.State;
@@ -389,6 +390,10 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 				if (!StateMachineUtils.containsAtleastOne(source.getIds(), currentState.getIds())) {
 					return false;
 				}
+				if (transitionConflictPolicy != TransitionConflictPolicy.PARENT && t.getTrigger() == null
+						&& source.isSubmachineState() && !isSubmachineAtEndState(source)) {
+					return false;
+				}
 				if (transitionConflictPolicy != TransitionConflictPolicy.PARENT && completion != null
 							&& !source.getId().equals(completion.getId())) {
 					if (source.isOrthogonal()) {
@@ -444,6 +449,17 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 			})
 			.takeUntil(transit -> transit)
 			.last(false);
+	}
+
+	private boolean isSubmachineAtEndState(State<S, E> source) {
+		if (!(source instanceof AbstractState)) {
+			return false;
+		}
+		StateMachine<S, E> submachine = ((AbstractState<S, E>) source).getSubmachine();
+		if (submachine instanceof AbstractStateMachine) {
+			return ((AbstractStateMachine<S, E>) submachine).shouldComplete();
+		}
+		return submachine != null && StateMachineUtils.isPseudoState(submachine.getState(), PseudoStateKind.END);
 	}
 
 	private StateContext<S, E> buildStateContext(Message<E> message, Transition<S,E> transition, StateMachine<S, E> stateMachine) {

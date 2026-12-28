@@ -92,7 +92,8 @@ public class TransitionOrderTests extends AbstractStateMachineTests {
 		assertThat(machine.getState().getIds()).containsExactly(TestStates.S1);
 
 		doSendEventAndConsumeAll(machine, TestEvents.E1);
-		assertThat(listener.statesEntered).containsExactly(TestStates.S1, TestStates.S10, TestStates.S1011, TestStates.S1012, TestStates.S1);
+		assertThat(listener.statesEntered).containsExactly(TestStates.S1, TestStates.S10, TestStates.S1011, TestStates.S1012);
+		assertThat(machine.getState().getIds()).containsExactlyInAnyOrder(TestStates.S10, TestStates.S1012);
 	}
 
 	@Test
@@ -152,7 +153,8 @@ public class TransitionOrderTests extends AbstractStateMachineTests {
 		assertThat(machine.getState().getIds()).containsExactly(TestStates.S1);
 
 		doSendEventAndConsumeAll(machine, TestEvents.E1);
-		assertThat(listener.statesEntered).containsExactly(TestStates.S1, TestStates.S10, TestStates.S1011, TestStates.S1012, TestStates.S2011, TestStates.S1);
+		assertThat(listener.statesEntered).containsExactly(TestStates.S1, TestStates.S10, TestStates.S1011, TestStates.S1012, TestStates.S2011);
+		assertThat(machine.getState().getIds()).containsExactlyInAnyOrder(TestStates.S10, TestStates.S2011);
 	}
 
 	@Test

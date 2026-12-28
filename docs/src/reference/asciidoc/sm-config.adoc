@@ -513,6 +513,19 @@ and a parent state and you want to define a policy in which one is
 selected. This is a global setting within a machine instance and
 defaults to `CHILD`.
 
+With `CHILD` (default or explicit), a parent state that contains a single
+nested machine stays active until that nested machine reaches an end state
+before taking an anonymous transition out of the parent. Previously, the
+parent could leave as soon as a non-end nested state completed. If a nested
+machine has no reachable end state, the parent waits indefinitely and does
+not leave through an anonymous transition. To update an affected model,
+either add a reachable end state to the nested machine (or give the parent
+transition an explicit trigger), or select `TransitionConflictPolicy.PARENT`
+if the parent anonymous transition must leave before the nested machine ends.
+
+NOTE: An asynchronous entry action on the nested end state can still be
+running when the parent leaves (tracked in issue #116).
+
 You can use `withDistributed()` to configure `DistributedStateMachine`. It
 lets you set a `StateMachineEnsemble`, which (if it exists) automatically
 wraps any created `StateMachine` with `DistributedStateMachine` and
