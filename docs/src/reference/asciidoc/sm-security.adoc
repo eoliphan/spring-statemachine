@@ -138,6 +138,19 @@ For attributes, we have three different comparison types: `ANY`, `ALL`, and
 If you have defined a custom `AccessDecisionManager`, the comparison type is
 effectively discarded, as it is used only to create a default manager.
 
+A rule has one comparison type. You set it with `event(attributes, type)` or
+`transition(attributes, type)` on the `SecurityConfigurer`, or with
+`secured(attributes, type)` on a transition. The type applies to the attributes
+of the rule and to an expression that you add to the same rule. A rule that has
+a `null` type, or only an expression, uses `ANY`.
+
+The default managers ask three voters: the expression voter, the event or
+transition voter, and `RoleVoter`. If a rule has one role attribute, one event
+or transition attribute and one expression, `ANY` grants access when at least
+one of them grants it, `MAJORITY` when at least two grant it, and `ALL` only
+when all three grant it. `MAJORITY` counts one vote for each voter, not one
+for each attribute.
+
 ==== Generic Expression Usage
 
 Security expressions must return either `TRUE` or `FALSE`.

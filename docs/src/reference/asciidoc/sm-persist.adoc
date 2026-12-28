@@ -138,4 +138,7 @@ supported Spring Data Repositories. These implementations are
 `JpaPersistingStateMachineInterceptor`, `MongoDbPersistingStateMachineInterceptor`,
 and `RedisPersistingStateMachineInterceptor`.
 
+If you use a runtime persister with `DefaultStateMachineService`, see
+<<sm-service-statemachineservice>> for the order of restoring and starting a machine.
+
 TIP: See the <<statemachine-examples-datapersist>> sample for detailed usage.
