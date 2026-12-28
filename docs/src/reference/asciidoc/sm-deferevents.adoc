@@ -18,8 +18,14 @@ events when it handles an event that you send. A recalled event takes effect
 only if the current state does not defer it and a transition on that event
 has its source in the current state or in a superstate. The machine then
 removes the event from the saved events and runs the transition once. If the
-guard of that transition denies the event, the machine discards it. In
-all other cases, the event stays saved. It is possible
+guard of that transition denies the event, the machine discards it.
+
+NOTE: If the current state does not defer a recalled event and no transition
+handles it, the machine should discard the event. At present, the event stays
+saved, and a later state that handles it can still act on it. Do not rely on
+this behavior, because it can change (issue #62).
+
+It is possible
 for a superstate to have a transition defined on an event that is deferred
 by a substate. Following same hierarchical state machines concepts, the substate
 takes precedence over the superstate, the event is deferred, and the
