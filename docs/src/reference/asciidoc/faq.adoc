@@ -17,7 +17,9 @@ You can choose from three approaches:
   that event.
 * Implement a triggerless transition, which automatically causes a
   state transition into the next state when state is entered and its
-  actions has been completed.
+  actions has been completed. With the default transition conflict policy,
+  a state with a nested machine also waits until the nested machine reaches
+  its end state (see <<statemachine-config-commonsettings>>).
 
 == Extended State
 

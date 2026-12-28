@@ -79,6 +79,10 @@ include::samples/DocsConfigurationSampleTests.java[tags=snippetB]
 ----
 ====
 
+NOTE: By default, a transition without a trigger that leaves a state with one
+nested machine waits until the nested machine reaches an end state. See
+<<statemachine-config-commonsettings>>.
+
 === Configuring Regions
 
 There are no special configuration methods to mark a collection of
@@ -304,6 +308,9 @@ include::samples/DocsConfigurationSampleTests.java[tags=snippetQ]
 
 You can mark a particular state as being an end state by using the `end()` method.
 You can do so at most once for each individual sub-machine or region.
+A transition without a trigger that leaves a state with a nested machine
+waits until the nested machine reaches its end state. See
+<<statemachine-config-commonsettings>>.
 The following example shows how to use the `end()` method:
 
 ====
@@ -512,6 +519,41 @@ machine contains anonymous transitions that lead out from a sub-state
 and a parent state and you want to define a policy in which one is
 selected. This is a global setting within a machine instance and
 defaults to `CHILD`.
+
+With `CHILD`, a transition without a trigger that leaves a state with one
+nested machine waits until that nested machine is in its own end state. An end
+state of a machine nested deeper does not count. If the end state has an
+activity (`stateDo`), the activity must also finish. The guard and the actions
+of the parent transition receive the event that moved the nested machine to its
+end state. Transitions with a trigger, transitions without a trigger between
+states of the nested machine, and states with parallel regions do not change.
+
+With `PARENT`, a transition without a trigger can leave the parent before the
+nested machine reaches its end state.
+
+With the default policy, your model is affected if a state with one nested
+machine has a transition without a trigger. Before, the parent left when a
+nested state that was not an end state had finished its entry and its activity.
+Now the parent stays active until the nested machine reaches an end state. If
+the nested machine has no end state, the parent never leaves through that
+transition. The machine reports no error in this case. It stays in the parent.
+
+A guard does not change this rule. For example, a model can use a guarded
+transition without a trigger as an error exit, which leaves the parent as soon
+as a nested state sets an error. With `CHILD`, this exit no longer occurs while
+the nested machine is active. Select `PARENT` for such a model, or give the
+transition an event.
+
+To change an affected model, use one of these methods:
+
+* Define an end state in the nested machine, and make sure that a transition
+  moves the nested machine to it.
+* Give the transition of the parent an event.
+* Select `TransitionConflictPolicy.PARENT`. This is a setting for the whole
+  machine.
+
+NOTE: An asynchronous entry action of the nested end state can still be running
+when the parent leaves (issue #116).
 
 You can use `withDistributed()` to configure `DistributedStateMachine`. It
 lets you set a `StateMachineEnsemble`, which (if it exists) automatically

@@ -172,6 +172,10 @@ image::images/papyrus-gs-9.png[scaledwidth="100%"]
 TIP: If you omit SignalEvent for a transition, it becomes an
 anonymous transition.
 
+NOTE: By default, an anonymous transition that leaves a state with one nested machine
+waits until the nested machine reaches its end state. See
+<<statemachine-config-commonsettings>>.
+
 === Defining Timers
 
 Transitions can also happen based on timed events. Spring Statemachine

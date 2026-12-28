@@ -41,6 +41,7 @@ import org.springframework.statemachine.StateContext.Stage;
 import org.springframework.statemachine.StateMachine;
 import org.springframework.statemachine.StateMachineException;
 import org.springframework.statemachine.StateMachineSystemConstants;
+import org.springframework.statemachine.state.AbstractState;
 import org.springframework.statemachine.state.JoinPseudoState;
 import org.springframework.statemachine.state.PseudoStateKind;
 import org.springframework.statemachine.state.State;
@@ -389,6 +390,10 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 				if (!StateMachineUtils.containsAtleastOne(source.getIds(), currentState.getIds())) {
 					return false;
 				}
+				if (transitionConflictPolicy != TransitionConflictPolicy.PARENT && t.getTrigger() == null
+						&& source.isSubmachineState() && !isSubmachineAtEndState(source, completion)) {
+					return false;
+				}
 				if (transitionConflictPolicy != TransitionConflictPolicy.PARENT && completion != null
 							&& !source.getId().equals(completion.getId())) {
 					if (source.isOrthogonal()) {
@@ -444,6 +449,25 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 			})
 			.takeUntil(transit -> transit)
 			.last(false);
+	}
+
+	/**
+	 * Checks if the submachine directly owned by a state is in its end state. A
+	 * submachine stops when it enters its end state, so an activity of that state
+	 * can complete afterwards. Such a completion counts only if it comes from the
+	 * end state which the submachine still retains. Without a completion, as in the
+	 * scan at startup, a retained state can be left from an earlier visit.
+	 */
+	private boolean isSubmachineAtEndState(State<S, E> source, State<S, E> completion) {
+		if (!(source instanceof AbstractState)) {
+			return false;
+		}
+		StateMachine<S, E> submachine = ((AbstractState<S, E>) source).getSubmachine();
+		if (submachine instanceof AbstractStateMachine && ((AbstractStateMachine<S, E>) submachine).shouldComplete()) {
+			return true;
+		}
+		return submachine != null && completion != null && submachine.getState() == completion
+				&& StateMachineUtils.isPseudoState(completion, PseudoStateKind.END);
 	}
 
 	private StateContext<S, E> buildStateContext(Message<E> message, Transition<S,E> transition, StateMachine<S, E> stateMachine) {
