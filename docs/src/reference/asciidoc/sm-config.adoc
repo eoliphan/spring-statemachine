@@ -536,8 +536,15 @@ machine has a transition without a trigger. Before, the parent left when a
 nested state that was not an end state had finished its entry and its activity.
 Now the parent stays active until the nested machine reaches an end state. If
 the nested machine has no end state, the parent never leaves through that
-transition. To change an affected
-model, use one of these methods:
+transition. The machine reports no error in this case. It stays in the parent.
+
+A guard does not change this rule. For example, a model can use a guarded
+transition without a trigger as an error exit, which leaves the parent as soon
+as a nested state sets an error. With `CHILD`, this exit no longer occurs while
+the nested machine is active. Select `PARENT` for such a model, or give the
+transition an event.
+
+To change an affected model, use one of these methods:
 
 * Define an end state in the nested machine, and make sure that a transition
   moves the nested machine to it.

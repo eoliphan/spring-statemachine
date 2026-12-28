@@ -25,12 +25,14 @@ import org.springframework.statemachine.StateMachine;
 import org.springframework.statemachine.action.Action;
 import org.springframework.statemachine.config.EnableStateMachine;
 import org.springframework.statemachine.config.StateMachineConfigurerAdapter;
+import org.springframework.statemachine.config.builders.StateMachineConfigurationConfigurer;
 import org.springframework.statemachine.config.builders.StateMachineModelConfigurer;
 import org.springframework.statemachine.config.model.StateMachineModelFactory;
 import org.springframework.statemachine.guard.Guard;
 import org.springframework.statemachine.test.StateMachineTestPlan;
 import org.springframework.statemachine.test.StateMachineTestPlanBuilder;
 import org.springframework.statemachine.uml.UmlStateMachineModelFactory;
+import org.springframework.statemachine.transition.TransitionConflictPolicy;
 
 @SuppressWarnings("unchecked")
 public class WaitErrorConceptTests extends AbstractBuildTests {
@@ -52,7 +54,7 @@ public class WaitErrorConceptTests extends AbstractBuildTests {
 
 	@Test
 	public void testStep2SetsError() throws Exception {
-		context.register(Config1.class);
+		context.register(Config2.class);
 		context.refresh();
 		StateMachine<String, String> stateMachine = context.getBean(StateMachine.class);
 
@@ -121,6 +123,22 @@ public class WaitErrorConceptTests extends AbstractBuildTests {
 			return (context) -> {
 				return context.getExtendedState().getVariables().containsKey("key");
 			};
+		}
+	}
+
+	/**
+	 * The guarded anonymous transition from DOSTUFF to ERROR must leave while the
+	 * nested machine, which has no end state, is still active.
+	 */
+	@Configuration
+	@EnableStateMachine
+	public static class Config2 extends Config1 {
+
+		@Override
+		public void configure(StateMachineConfigurationConfigurer<String, String> config) throws Exception {
+			config
+				.withConfiguration()
+					.transitionConflictPolicy(TransitionConflictPolicy.PARENT);
 		}
 	}
 

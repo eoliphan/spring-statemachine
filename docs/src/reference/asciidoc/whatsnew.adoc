@@ -143,7 +143,9 @@ With the default `CHILD` transition conflict policy, a transition without a
 trigger that leaves a state with one nested machine now waits until the nested
 machine is in its end state. Before, the parent left when a nested state that
 was not an end state had finished its entry and its activity. If the nested
-machine has no end state, the parent no longer leaves through such a transition. To
+machine has no end state, the parent no longer leaves through such a transition.
+The machine then stays in the parent and reports no error. This also applies to a
+guarded transition that a model uses as an error exit from its nested states. To
 change an affected model, define an end state in the nested machine, give the
 transition of the parent an event, or select `TransitionConflictPolicy.PARENT`
 for the machine. Transitions with a trigger, transitions without a trigger
