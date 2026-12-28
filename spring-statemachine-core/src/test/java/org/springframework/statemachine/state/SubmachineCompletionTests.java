@@ -257,7 +257,7 @@ class SubmachineCompletionTests {
 		for (boolean restored : new boolean[] { false, true }) {
 			CompletionObserver observer = new CompletionObserver("S2", "S3", "S22");
 			ActivityGate endActivity = new ActivityGate(observer);
-			StateMachine<String, String> machine = buildWithEndActivity(observer, endActivity);
+			StateMachine<String, String> machine = buildWithEndActivity(observer, endActivity, null);
 			try {
 				if (restored) {
 					StateMachineContext<String, String> saved = new DefaultStateMachineContext<String, String>(
@@ -267,7 +267,7 @@ class SubmachineCompletionTests {
 				}
 				startBounded(machine);
 				if (!restored) sendAndRequireAccepted(machine, "E1");
-				enterEndStateAndAwaitNestedStop(machine, endActivity);
+				enterEndStateAndAwaitNestedStop(machine, "E_CHILD", endActivity);
 				assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S22"), SETTLE_WINDOW);
 				endActivity.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
 				assertSingleCompletion(machine, observer, "state-entered:S22", "activity-finished");
@@ -279,36 +279,63 @@ class SubmachineCompletionTests {
 	void endStateActivityOfEarlierVisitDoesNotCompleteNextVisit() throws Exception {
 		CompletionObserver observer = new CompletionObserver("S2", "S3", "S22");
 		ActivityGate endActivity = new ActivityGate(observer);
-		StateMachine<String, String> machine = buildWithEndActivity(observer, endActivity);
+		StateMachine<String, String> machine = buildWithEndActivity(observer, endActivity, null);
 		try {
 			startBounded(machine);
 			sendAndRequireAccepted(machine, "E1");
-			enterEndStateAndAwaitNestedStop(machine, endActivity);
+			enterEndStateAndAwaitNestedStop(machine, "E_CHILD", endActivity);
 			sendAndRequireAccepted(machine, "E_LEAVE");
 			sendAndRequireAccepted(machine, "E_BACK");
 			observer.resetScope();
 			sendAndRequireAccepted(machine, "E1");
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S21"), SETTLE_WINDOW);
-			endActivity.releaseForCleanup();
+			endActivity.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
 			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S21"), SETTLE_WINDOW);
 		} finally { endActivity.releaseForCleanup(); stopBounded(machine); }
 	}
 
-	private static void enterEndStateAndAwaitNestedStop(StateMachine<String, String> machine, ActivityGate endActivity)
+	@Test
+	void endStateActivityOfEarlierVisitDoesNotCompleteOtherEndState() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3", "S24");
+		ActivityGate earlier = new ActivityGate(new CompletionObserver("S2", "S3"));
+		ActivityGate current = new ActivityGate(observer);
+		StateMachine<String, String> machine = buildWithEndActivity(observer, earlier, current);
+		try {
+			startBounded(machine);
+			sendAndRequireAccepted(machine, "E1");
+			enterEndStateAndAwaitNestedStop(machine, "E_CHILD", earlier);
+			sendAndRequireAccepted(machine, "E_LEAVE");
+			sendAndRequireAccepted(machine, "E_BACK");
+			observer.resetScope();
+			sendAndRequireAccepted(machine, "E1");
+			enterEndStateAndAwaitNestedStop(machine, "E_OTHER", current);
+			earlier.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S24"), SETTLE_WINDOW);
+			current.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
+			assertSingleCompletion(machine, observer, "state-entered:S24", "activity-finished");
+		} finally { earlier.releaseForCleanup(); current.releaseForCleanup(); stopBounded(machine); }
+	}
+
+	private static void enterEndStateAndAwaitNestedStop(StateMachine<String, String> machine, String event, ActivityGate endActivity)
 			throws Exception {
 		StateMachine<String, String> nested = ((AbstractState<String, String>) machine.getState()).getSubmachine();
-		sendAndRequireAccepted(machine, "E_CHILD");
+		sendAndRequireAccepted(machine, event);
 		assertThat(endActivity.awaitStarted(ACTIVITY_START_WAIT)).isTrue();
 		await().atMost(BOUNDED_WAIT).until(() -> !((LifecycleObjectSupport) nested).isRunning());
 	}
 
 	private static StateMachine<String, String> buildWithEndActivity(CompletionObserver observer,
-			ActivityGate endActivity) throws Exception {
+			ActivityGate endActivity, ActivityGate otherEndActivity) throws Exception {
 		var b = StateMachineBuilder.<String, String>builder();
-		b.configureStates().withStates()
+		var child = b.configureStates().withStates()
 				.initial("S1").state("S2").stateExit("S2", c -> observer.recordParentExitAction()).state("S3").state("S4")
 			.and().withStates().parent("S2").initial("S21").stateDo("S22", endActivity).end("S22");
-		b.configureTransitions()
+		var transitions = b.configureTransitions();
+		if (otherEndActivity != null) {
+			child.stateDo("S24", otherEndActivity).end("S24");
+			transitions.withExternal().source("S21").target("S24").event("E_OTHER");
+		}
+		transitions
 			.withExternal().source("S1").target("S2").event("E1").and()
 			.withExternal().source("S21").target("S22").event("E_CHILD").and()
 			.withExternal().source("S2").target("S4").event("E_LEAVE").and()
