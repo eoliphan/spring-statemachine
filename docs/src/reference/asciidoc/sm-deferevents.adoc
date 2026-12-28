@@ -13,9 +13,13 @@ Spring Statemachine provides a mechanism for deferring events for later
 processing. Every state can have a list of deferred events. If an event
 in the current state’s deferred event list occurs, the event is saved
 (deferred) for future processing until a state is entered that does not list
-the event in its deferred event list. When such a state is entered, the
-state machine automatically recalls any saved events that are no longer
-deferred and then either consumes or discards these events. It is possible
+the event in its deferred event list. The state machine recalls saved
+events when it handles an event that you send. A recalled event takes effect
+only if the current state does not defer it and a transition on that event
+has its source in the current state or in a superstate. The machine then
+removes the event from the saved events and runs the transition once. If the
+guard of that transition denies the event, the machine discards it. In
+all other cases, the event stays saved. It is possible
 for a superstate to have a transition defined on an event that is deferred
 by a substate. Following same hierarchical state machines concepts, the substate
 takes precedence over the superstate, the event is deferred, and the

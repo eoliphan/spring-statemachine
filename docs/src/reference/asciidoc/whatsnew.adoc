@@ -99,3 +99,43 @@ Redis context repositories reuse Kryo instances across threads within each repos
 A JPA write now uses the caller's key as the primary key instead of the machine ID.
 This changes only writes whose key differs from the machine ID
 (see <<sm-repository-persistence-jpa>>).
+
+Event and transition security rules now apply the `ComparisonType` that you
+give with the attributes. Before, the type was not applied, and every rule
+behaved as `ANY`. A rule that specifies `ALL` or `MAJORITY` can now deny a
+principal that it granted before. For a rule that has one role attribute, one
+event or transition attribute and one expression, `ALL` grants access only if
+all three grant it, and `MAJORITY` grants access if at least two grant it.
+Check each call of `event(attributes, type)`, `transition(attributes, type)`
+and `secured(attributes, type)` that passes `ALL` or `MAJORITY`, and test the
+rule with the principals that use it. Rules that use `ANY`, a `null` type or
+only an expression do not change. A custom `AccessDecisionManager` still
+ignores the type (see <<sm-security-attributes-expressions>>).
+
+`DefaultStateMachineService` now builds a machine without starting it,
+restores the saved context, and then starts the machine. It uses the new
+method `StateMachineFactory.getStateMachineWithoutAutoStartup`. Before, a
+factory that starts machines automatically started the machine before the
+service restored it. For the same reason, `acquireStateMachine(machineId, false)`
+now returns a machine that is not started, also when the machine is configured
+to start automatically. The default implementation of the new method calls
+`getStateMachine(machineId)`. If you wrote a `StateMachineFactory` that starts
+machines automatically, override the new method so that it does not start the
+machine (see <<sm-factories-startup>> and <<sm-service-statemachineservice>>).
+
+A deferred event no longer takes effect twice. Before, two events that were
+sent close together could recall the same deferred event, and its transition
+could run twice. The machine now keeps a recalled event until a transition can
+act on it. The event stays deferred if the current state defers it again. A
+recall no longer runs a transition of a superstate while a nested state defers
+the event (see <<sm-deferevents>>).
+
+`AbstractStateMachine.getState()` returns the current state whenever the
+machine has one. Before, it could return the state that the machine saved at
+its last stop while `isComplete()` was true. The machine still returns the
+saved state when it has no current state and `isComplete()` is true.
+
+The tasks recipe writes its saved record one state change at a time. The last
+saved record lists each task that has entered its state once. Before, tasks
+that changed state in parallel could be lost from a record. A task region that
+waits to write when the machine stops does not write after the stop.

@@ -223,7 +223,9 @@ include::samples/DocsJpaRepositorySampleTests1.java[tags=snippetD]
 A write uses the context object that you pass as the primary key, which is the
 `machine_id` column. The runtime persister passes the machine ID. If you save
 the same machine under another key, that key has its own row, and the machine ID
-stays inside the serialized context.
+stays inside the serialized context. A key that is not a `String` is stored as
+its `toString()` value. If you pass `null` as the key, the write uses the
+machine ID.
 
 [NOTE]
 ====

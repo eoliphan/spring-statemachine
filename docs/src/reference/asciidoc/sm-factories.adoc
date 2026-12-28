@@ -94,3 +94,25 @@ You can also use one to register a `StateMachineListener`. If a `StateMachine`
 instance returned from a builder is registered as a bean by using `@Bean`, `BeanFactory`
 is attached automatically. If you use instances outside of a spring application context,
 you must use these methods to set up the needed facilities.
+
+[[sm-factories-startup]]
+=== Starting Machines from a Factory
+
+A factory that is configured to start machines automatically starts a machine
+before `getStateMachine` returns it. `DefaultStateMachineService` must restore
+a saved context before the machine starts (see <<sm-service-statemachineservice>>).
+It therefore calls `getStateMachineWithoutAutoStartup(machineId)`, which builds
+the machine without starting it.
+
+Factories that extend `AbstractStateMachineFactory` implement this method.
+This includes the factories that `@EnableStateMachineFactory` and the builder
+create. They also build the submachines of the machine without starting them.
+`getStateMachine` still starts a machine if its configuration asks for it.
+
+The default implementation of `getStateMachineWithoutAutoStartup` calls
+`getStateMachine(machineId)`. If you wrote your own `StateMachineFactory` that
+starts machines automatically, override the method so that it does not start
+the machine. Otherwise `DefaultStateMachineService` restores the saved context
+into a machine that has already started. If your factory builds a submachine
+through another factory, call `getStateMachineWithoutAutoStartup` on that
+factory as well.
