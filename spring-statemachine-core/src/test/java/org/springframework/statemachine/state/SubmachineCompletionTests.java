@@ -37,6 +37,7 @@ import org.springframework.statemachine.config.StateMachineBuilder;
 import org.springframework.statemachine.guard.Guard;
 import org.springframework.statemachine.listener.StateMachineListenerAdapter;
 import org.springframework.statemachine.support.DefaultStateMachineContext;
+import org.springframework.statemachine.support.LifecycleObjectSupport;
 import org.springframework.statemachine.transition.Transition;
 import org.springframework.statemachine.transition.TransitionConflictPolicy;
 
@@ -230,6 +231,7 @@ class SubmachineCompletionTests {
 				startBounded(machine);
 				sendAndRequireAccepted(machine, "E1");
 				assertThat(activeIds(machine)).containsExactlyInAnyOrder("S2", "S21");
+				StateMachine<String, String> nested = ((AbstractState<String, String>) machine.getState()).getSubmachine();
 				AtomicReference<Throwable> streamError = new AtomicReference<>();
 				List<StateMachineEventResult<String, String>> results = machine
 					.sendEvent(Mono.just(MessageBuilder.withPayload("E_CHILD").build()))
@@ -238,7 +240,7 @@ class SubmachineCompletionTests {
 				for (StateMachineEventResult<String, String> r : results) {
 					String outcome = "NORMAL";
 					try { r.complete().block(BOUNDED_WAIT); } catch (Throwable ex) { outcome = "ERROR:" + ex.getClass().getSimpleName(); }
-					observed.add((r.getRegion() == machine ? "TOP" : "SUB") + ":" + r.getResultType() + ":" + r.getMessage().getPayload() + ":" + outcome);
+					observed.add((r.getRegion() == machine ? "TOP" : r.getRegion() == nested ? "SUB" : "OTHER") + ":" + r.getResultType() + ":" + r.getMessage().getPayload() + ":" + outcome);
 				}
 				// Pinned against unchanged base 4d28b6079139611833bf65f28a4b94df3354151d
 				assertThat(streamError.get()).isNull();
@@ -248,6 +250,73 @@ class SubmachineCompletionTests {
 				assertThat(observed).containsExactly("SUB:DENIED:E_CHILD:NORMAL", "TOP:DENIED:E_CHILD:NORMAL");
 			} finally { stopBounded(machine); }
 		}
+	}
+
+	@Test
+	void endStateActivityFinishingAfterNestedMachineStopsStillCompletesParent() throws Exception {
+		for (boolean restored : new boolean[] { false, true }) {
+			CompletionObserver observer = new CompletionObserver("S2", "S3", "S22");
+			ActivityGate endActivity = new ActivityGate(observer);
+			StateMachine<String, String> machine = buildWithEndActivity(observer, endActivity);
+			try {
+				if (restored) {
+					StateMachineContext<String, String> saved = new DefaultStateMachineContext<String, String>(
+							List.of(new DefaultStateMachineContext<>("S21", null, null, null)), "S2", null, null, null);
+					machine.getStateMachineAccessor()
+						.doWithAllRegions(a -> a.resetStateMachineReactively(saved).block(BOUNDED_WAIT));
+				}
+				startBounded(machine);
+				if (!restored) sendAndRequireAccepted(machine, "E1");
+				enterEndStateAndAwaitNestedStop(machine, endActivity);
+				assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S22"), SETTLE_WINDOW);
+				endActivity.releaseAndAwaitNormalReturn(BOUNDED_WAIT);
+				assertSingleCompletion(machine, observer, "state-entered:S22", "activity-finished");
+			} finally { endActivity.releaseForCleanup(); stopBounded(machine); }
+		}
+	}
+
+	@Test
+	void endStateActivityOfEarlierVisitDoesNotCompleteNextVisit() throws Exception {
+		CompletionObserver observer = new CompletionObserver("S2", "S3", "S22");
+		ActivityGate endActivity = new ActivityGate(observer);
+		StateMachine<String, String> machine = buildWithEndActivity(observer, endActivity);
+		try {
+			startBounded(machine);
+			sendAndRequireAccepted(machine, "E1");
+			enterEndStateAndAwaitNestedStop(machine, endActivity);
+			sendAndRequireAccepted(machine, "E_LEAVE");
+			sendAndRequireAccepted(machine, "E_BACK");
+			observer.resetScope();
+			sendAndRequireAccepted(machine, "E1");
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S21"), SETTLE_WINDOW);
+			endActivity.releaseForCleanup();
+			assertParentStaysActiveWithoutCompletion(machine, observer, List.of("S2", "S21"), SETTLE_WINDOW);
+		} finally { endActivity.releaseForCleanup(); stopBounded(machine); }
+	}
+
+	private static void enterEndStateAndAwaitNestedStop(StateMachine<String, String> machine, ActivityGate endActivity)
+			throws Exception {
+		StateMachine<String, String> nested = ((AbstractState<String, String>) machine.getState()).getSubmachine();
+		sendAndRequireAccepted(machine, "E_CHILD");
+		assertThat(endActivity.awaitStarted(ACTIVITY_START_WAIT)).isTrue();
+		await().atMost(BOUNDED_WAIT).until(() -> !((LifecycleObjectSupport) nested).isRunning());
+	}
+
+	private static StateMachine<String, String> buildWithEndActivity(CompletionObserver observer,
+			ActivityGate endActivity) throws Exception {
+		var b = StateMachineBuilder.<String, String>builder();
+		b.configureStates().withStates()
+				.initial("S1").state("S2").stateExit("S2", c -> observer.recordParentExitAction()).state("S3").state("S4")
+			.and().withStates().parent("S2").initial("S21").stateDo("S22", endActivity).end("S22");
+		b.configureTransitions()
+			.withExternal().source("S1").target("S2").event("E1").and()
+			.withExternal().source("S21").target("S22").event("E_CHILD").and()
+			.withExternal().source("S2").target("S4").event("E_LEAVE").and()
+			.withExternal().source("S4").target("S1").event("E_BACK").and()
+			.withExternal().source("S2").target("S3").action(c -> observer.recordTransitionEffect());
+		StateMachine<String, String> machine = b.build();
+		machine.addStateListener(observer);
+		return machine;
 	}
 
 	private void verifyRestore(StateMachineContext<String, String> ctx, boolean reused, boolean activeChild) throws Exception {
@@ -271,6 +340,7 @@ class SubmachineCompletionTests {
 				assertSingleCompletion(machine, observer, "state-entered:S22");
 			} else {
 				await().pollInterval(Duration.ofMillis(25)).during(SETTLE_WINDOW).atMost(BOUNDED_WAIT).untilAsserted(() -> {
+					assertThat(((LifecycleObjectSupport) machine).isRunning()).isTrue();
 					assertThat(activeIds(machine)).contains("S2").doesNotContain("S3");
 					assertThat(List.of(observer.parentExits(), observer.parentExitActions())).containsOnly(0);
 					assertZeroAnonymousWork(observer);

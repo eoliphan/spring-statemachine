@@ -391,7 +391,7 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 					return false;
 				}
 				if (transitionConflictPolicy != TransitionConflictPolicy.PARENT && t.getTrigger() == null
-						&& source.isSubmachineState() && !isSubmachineAtEndState(source)) {
+						&& source.isSubmachineState() && !isSubmachineAtEndState(source, completion)) {
 					return false;
 				}
 				if (transitionConflictPolicy != TransitionConflictPolicy.PARENT && completion != null
@@ -451,15 +451,23 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 			.last(false);
 	}
 
-	private boolean isSubmachineAtEndState(State<S, E> source) {
+	/**
+	 * Checks if the submachine directly owned by a state is in its end state. A
+	 * submachine stops when it enters its end state, so an activity of that state
+	 * can complete afterwards. Such a completion counts only if it comes from the
+	 * end state which the submachine still retains. Without a completion, as in the
+	 * scan at startup, a retained state can be left from an earlier visit.
+	 */
+	private boolean isSubmachineAtEndState(State<S, E> source, State<S, E> completion) {
 		if (!(source instanceof AbstractState)) {
 			return false;
 		}
 		StateMachine<S, E> submachine = ((AbstractState<S, E>) source).getSubmachine();
-		if (submachine instanceof AbstractStateMachine) {
-			return ((AbstractStateMachine<S, E>) submachine).shouldComplete();
+		if (submachine instanceof AbstractStateMachine && ((AbstractStateMachine<S, E>) submachine).shouldComplete()) {
+			return true;
 		}
-		return submachine != null && StateMachineUtils.isPseudoState(submachine.getState(), PseudoStateKind.END);
+		return submachine != null && completion != null && submachine.getState() == completion
+				&& StateMachineUtils.isPseudoState(completion, PseudoStateKind.END);
 	}
 
 	private StateContext<S, E> buildStateContext(Message<E> message, Transition<S,E> transition, StateMachine<S, E> stateMachine) {
