@@ -2,6 +2,14 @@
 
 This document records the composite-state completion verification results for #58 (under parent #26), along with isolated, executable failing replays for each confirmed production discrepancy. Production sources under `src/main` remain unchanged.
 
+## Status after #104
+
+The text below records the verification at `e8ef0762`. It stays as written, including the counts, the commands and the statement that production sources were unchanged.
+
+#104 repairs D1 in `ReactiveStateMachineExecutor`. With the default `CHILD` policy, a transition without a trigger leaves a state with one nested machine only when that nested machine is in its end state. The repair does not change `AbstractState.entry`. `submachineWithoutActivityWaitsForChildEndState` no longer carries `@Tag("discrepancy-replay")` and runs in the ordinary suite. `SubmachineCompletionTests` covers the repair in more detail.
+
+On the revision that contains the repair, `CompletionEventTests` has `13` ordinary tests, all passing, and `7` tagged replay tests. The isolated replay command runs the `7` tagged tests, and all `7` still fail (D2 and D3, tracked in #103). The reference guide describes the new rule and the compatibility impact in `sm-config.adoc` and `whatsnew.adoc`.
+
 ## Scope and target revisions
 
 Keep the unchanged production baseline revision and the test harness revision distinct:

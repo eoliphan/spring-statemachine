@@ -139,11 +139,14 @@ The tasks recipe writes its saved record one state change at a time. Before,
 tasks that changed state in parallel could be lost from a record. A task region that
 waits to write when the machine stops does not write after the stop.
 
-With the default `CHILD` transition conflict policy, a parent state containing a
-single nested machine now waits for that nested machine to reach an end state
-before taking an anonymous transition out of the parent. Models whose nested
-machine has no reachable end state no longer leave the parent early; update them
-either by reaching a nested end state (or adding an explicit trigger to the
-parent transition) or by selecting `TransitionConflictPolicy.PARENT`. An
-asynchronous entry action on the nested end state can still run when the parent
-leaves (#116). See <<statemachine-config-commonsettings>>.
+With the default `CHILD` transition conflict policy, a transition without a
+trigger that leaves a state with one nested machine now waits until the nested
+machine is in its end state. Before, the parent left when a nested state that
+was not an end state had finished its entry and its activity. A nested machine
+without an end state no longer leaves the parent through such a transition. To
+change an affected model, define an end state in the nested machine, give the
+transition of the parent an event, or select `TransitionConflictPolicy.PARENT`
+for the machine. Transitions with a trigger, transitions without a trigger
+between nested states, and states with parallel regions do not change. An
+asynchronous entry action of the nested end state can still be running when the
+parent leaves (issue #116). See <<statemachine-config-commonsettings>>.
