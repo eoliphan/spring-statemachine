@@ -12,3 +12,24 @@ operations. Currently, only one service interface
 `StateMachineService` is an interface that is meant to handle running machines
 and have simple methods to "`acquire`" and "`release`" machines. It has
 one default implementation, named `DefaultStateMachineService`.
+
+When `DefaultStateMachineService` acquires a machine that it does not
+hold yet, it takes the following steps:
+
+. It builds the machine with
+  `StateMachineFactory.getStateMachineWithoutAutoStartup`, so the machine
+  is not started, also if it is configured to start automatically.
+. If a `StateMachinePersist` is set, it reads the context for the machine ID.
+  If a context exists, the service restores it. If the read fails,
+  `acquireStateMachine` throws a `StateMachineException`, the service keeps
+  no machine, and a later call tries again.
+. It starts the machine, unless you called `acquireStateMachine(machineId, false)`.
+  In that case, the machine stays stopped until you call
+  `acquireStateMachine(machineId)` for the same ID or start the machine yourself.
+
+A restored machine does not run its initial transition or its initial
+actions. If no saved context exists, the initial transition runs when the
+machine starts, and a runtime persister writes the initial state at that
+time.
+
+If you use your own `StateMachineFactory`, see <<sm-factories-startup>>.

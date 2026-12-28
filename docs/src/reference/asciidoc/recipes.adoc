@@ -69,7 +69,8 @@ errors manually.
 `TasksHandler` contains a builder method to configure a handler instance
 and follows a simple builder pattern. You can use this builder to
 register `Runnable` tasks and `TasksListener` instances and define
-`StateMachinePersist` hook.
+`StateMachinePersist` hook. The handler calls the hook for one state change
+at a time, also when task regions change state in parallel.
 
 Now we can take a simple `Runnable` that runs a simple sleep as the following
 example shows:
