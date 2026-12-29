@@ -15,7 +15,7 @@ The change takes effect when the save succeeds. Without persistence, it takes ef
 - The timers and activity of the source state start again. Its entry action does not run again.
 - The event result does not change.
 
-A failed transition action also leaves the machine in the source state, with its timers and activity started again.
+A transition action that fails and stops the transition has the same result: the machine stays in the source state, its variables are restored, and its timers and activity start again. Otherwise a retry would apply the same change twice.
 
 ## When the save conflicts with a newer record
 

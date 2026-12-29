@@ -26,3 +26,11 @@ Check UML 2.5.1 chapter 14, then the reference guide and Javadoc,
 then the implementation and tests. Reproduce a suspected defect
 before filing it as confirmed. State where the sources disagree
 or say nothing.
+
+### Commit sign-off during fork review
+
+The fork's DCO policy is pending maintainer review. Record missing
+`Signed-off-by` trailers once as a policy question. Do not send work
+back for that reason alone, rewrite history, or attest for a contributor.
+Honor any enforced repository checks. This guidance leaves the inherited
+contribution policy unchanged.
