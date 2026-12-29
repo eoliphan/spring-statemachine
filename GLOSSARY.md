@@ -40,7 +40,7 @@ A **State** with no nested states.
 The arrangement of occupied states across a machine's hierarchy and regions, including enclosing states and their occupied descendants.
 
 **Established configuration**:
-A **State configuration** that has taken effect for the machine or region concerned. An entry action can fail even when the transition establishes its destination.
+A **State configuration** that has taken effect for the machine or region concerned. With persistence, it takes effect once its **Snapshot** is saved, so an **Entry action** can fail even when the transition establishes its destination.
 
 ### Lifecycle and state
 
@@ -137,6 +137,22 @@ A condition that must hold for a **Transition** to be eligible.
 **Action**:
 Work performed as part of a **Transition**, on entering or leaving a **State**, or while a state is active.
 
+**Exit action**:
+An **Action** performed on leaving a **State**, before any **Transition action**. Nested states are left before the states that enclose them.
+
+**Transition action**:
+An **Action** that belongs to a **Transition**, performed after the source is left and before the target is entered.
+_Avoid_: Effect
+
+**Entry action**:
+An **Action** performed on entering a **State**, after any **Transition action**. Enclosing states are entered before the states nested in them.
+
+**Transition owner**:
+The machine or **Region** responsible for a **Transition**. Each region responds to an **Event** with the transitions it owns.
+
+**Exit point**:
+A pseudostate through which a **Composite state** is left. When several of its parallel regions lead to the same exit point, the state is left once all of those regions reach it.
+
 **Triggerless transition**:
 A **Transition** that can proceed without a triggering event when its prerequisites are satisfied. Also called an *anonymous transition*.
 
@@ -153,7 +169,7 @@ An **Event** a **Region** declines to process or retain.
 An **Event** retained within the current **Run** until the **Active configuration** no longer defers it. On recall, the machine consumes or discards that occurrence.
 
 **Deferral precedence**:
-A nested state's deferral takes precedence over a transition in an enclosing state. Acceptance by a parallel region takes precedence over deferral in a peer, leaving no deferred copy for later replay.
+The innermost state decides whether an **Event** is deferred or handled, and within one state an eligible transition takes precedence over deferral. A nested state's deferral therefore takes precedence over a transition in an enclosing state. Acceptance by a parallel region takes precedence over deferral in a peer, leaving no deferred copy for later replay.
 
 **Event receipt**:
 The machine-wide outcome that at least one **Region** accepted or deferred an **Event**, regardless of evaluation order.
@@ -174,6 +190,9 @@ The condition that all required parts of a machine's configuration are present a
 
 **Error recovery**:
 Removal of a blocking **Machine error** within the recovered scope, including through a successful **Reset** or **Restoration**. Recovery leaves errors in other scopes and newer errors intact, independently of earlier diagnostic reports.
+
+**Save conflict**:
+A failed attempt to save a **Snapshot** because the stored record is newer than the one the machine loaded. The losing machine holds a stale position until **Restoration**.
 
 ### Timers
 
