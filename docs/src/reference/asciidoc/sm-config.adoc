@@ -525,11 +525,18 @@ nested machine waits until that nested machine is in its own end state. An end
 state of a machine nested deeper does not count. If the end state has an
 activity (`stateDo`), the activity must also finish. The guard and the actions
 of the parent transition receive the event that moved the nested machine to its
-end state. Transitions with a trigger, transitions without a trigger between
-states of the nested machine, and states with parallel regions do not change.
+end state. Transitions with a trigger and transitions without a trigger between
+states of the nested machine do not change.
+
+With `CHILD`, a transition without a trigger that leaves a state with parallel
+regions waits until all regions of that state are in their own end states. This
+also applies if the state is active when the machine starts, as the initial state
+or after a restore. If the record of a restored machine does not contain a
+region, that region starts in its initial state. If all regions of the restored
+state are in their end states, the state leaves at the start.
 
 With `PARENT`, a transition without a trigger can leave the parent before the
-nested machine reaches its end state.
+nested machine or the regions reach their end states.
 
 With the default policy, your model is affected if a state with one nested
 machine has a transition without a trigger. Before, the parent left when a

@@ -259,12 +259,7 @@ public abstract class AbstractState<S, E> extends LifecycleObjectSupport impleme
 					.subscribe();
 				disposables.add(disposable);
 			} else if (!regions.isEmpty()) {
-				// TODO: REACTOR we should handle disposable
-				Flux.fromIterable(regions)
-					.flatMap(region -> completionStateListenerSink(region))
-					.then(handleStateDoOnComplete(context))
-					.then(Mono.fromRunnable(() -> notifyStateOnComplete(context)))
-					.subscribe();
+				listenRegionCompletion(context);
 			}
 			stateListener.onEntry(context);
 			armTriggers();
@@ -432,6 +427,29 @@ public abstract class AbstractState<S, E> extends LifecycleObjectSupport impleme
 		for (Trigger<S, E> trigger : triggers) {
 			trigger.disarm();
 		}
+	}
+
+	/**
+	 * Completes this state when all of its regions have reached their end states.
+	 * Entry of the state does this. A restored machine does not enter its state
+	 * again, so it calls this method before it starts the regions. Listeners left
+	 * from an earlier visit are replaced.
+	 *
+	 * @param context the context for the completion
+	 */
+	public void listenRegionCompletion(StateContext<S, E> context) {
+		for (StateMachineListener<S, E> l : completionListeners) {
+			for (Region<S, E> region : regions) {
+				region.removeStateListener(l);
+			}
+		}
+		completionListeners.clear();
+		// TODO: REACTOR we should handle disposable
+		Flux.fromIterable(regions)
+			.flatMap(region -> completionStateListenerSink(region))
+			.then(handleStateDoOnComplete(context))
+			.then(Mono.fromRunnable(() -> notifyStateOnComplete(context)))
+			.subscribe();
 	}
 
 	private Mono<Void> completionStateListenerSink(Region<S, E> region) {

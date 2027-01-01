@@ -394,6 +394,10 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 						&& source.isSubmachineState() && !isSubmachineAtEndState(source, completion)) {
 					return false;
 				}
+				if (transitionConflictPolicy != TransitionConflictPolicy.PARENT && t.getTrigger() == null
+						&& completion == null && source.isOrthogonal() && !areRegionsAtEndState(source)) {
+					return false;
+				}
 				if (transitionConflictPolicy != TransitionConflictPolicy.PARENT && completion != null
 							&& !source.getId().equals(completion.getId())) {
 					if (source.isOrthogonal()) {
@@ -468,6 +472,17 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 		}
 		return submachine != null && completion != null && submachine.getState() == completion
 				&& StateMachineUtils.isPseudoState(completion, PseudoStateKind.END);
+	}
+
+	/**
+	 * Checks if all regions directly owned by a state are in their end states. The
+	 * scan at startup needs this, because it has no completion. A region without a
+	 * current state does not count, as it can retain an end state from an earlier
+	 * visit.
+	 */
+	private boolean areRegionsAtEndState(State<S, E> source) {
+		return source instanceof AbstractState && ((AbstractState<S, E>) source).getRegions().stream()
+			.allMatch(r -> r instanceof AbstractStateMachine && ((AbstractStateMachine<S, E>) r).shouldComplete());
 	}
 
 	private StateContext<S, E> buildStateContext(Message<E> message, Transition<S,E> transition, StateMachine<S, E> stateMachine) {

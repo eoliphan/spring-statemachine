@@ -419,6 +419,9 @@ public abstract class AbstractStateMachine<S, E> extends StateMachineObjectSuppo
 						StateMachine<S, E> submachine = ((AbstractState<S, E>)currentState).getSubmachine();
 						return submachine.startReactively();
 					} else if (currentState != null && currentState.isOrthogonal()) {
+						// the state was not entered, so it does not listen to its regions yet
+						((AbstractState<S, E>)currentState).listenRegionCompletion(
+								buildStateContext(Stage.STATEMACHINE_START, null, null, getRelayStateMachine()));
 						Collection<Region<S, E>> regions = ((AbstractState<S, E>)currentState).getRegions();
 						return Flux.fromIterable(regions).flatMap(r -> r.startReactively()).then();
 					}
