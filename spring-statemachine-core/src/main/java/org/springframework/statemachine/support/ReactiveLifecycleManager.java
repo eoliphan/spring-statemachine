@@ -90,7 +90,10 @@ public class ReactiveLifecycleManager implements StateMachineReactiveLifecycle {
 			return Mono.just(state.compareAndSet(LifecycleState.STARTED, LifecycleState.STOPPING))
 				.doOnNext(owns -> {
 					// TODO: REACTOR needs better use of atomic
-					if (!owns && state.get() != LifecycleState.STOPPED) {
+					LifecycleState current = state.get();
+					// a stop which is already in progress satisfies this request, and
+					// keeping the request would stop the next start
+					if (!owns && current != LifecycleState.STOPPED && current != LifecycleState.STOPPING) {
 						log.debug("Don't own, requesting to postpone stop" + this);
 						stopRequested.compareAndSet(false, true);
 					}

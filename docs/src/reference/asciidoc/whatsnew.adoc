@@ -148,7 +148,21 @@ The machine then stays in the parent and reports no error. This also applies to 
 guarded transition that a model uses as an error exit from its nested states. To
 change an affected model, define an end state in the nested machine, give the
 transition of the parent an event, or select `TransitionConflictPolicy.PARENT`
-for the machine. Transitions with a trigger, transitions without a trigger
-between nested states, and states with parallel regions do not change. An
-asynchronous entry action of the nested end state can still be running when the
-parent leaves (issue #116). See <<statemachine-config-commonsettings>>.
+for the machine. Transitions with a trigger and transitions without a trigger
+between nested states do not change. An asynchronous entry action of the nested
+end state can still be running when the parent leaves (issue #116). See
+<<statemachine-config-commonsettings>>.
+
+With the default `CHILD` policy, a state with parallel regions that is active
+when the machine starts now waits until all of its regions are in their end
+states. This applies to the initial state and to a restored state. Before, a
+transition without a trigger left such a state at the start, although its
+regions were not finished. If a region has no end state, the state no longer
+leaves through such a transition. The machine then stays in the state and
+reports no error. To change an affected model, use the same methods as for a
+nested machine. A restored state whose regions are all in their end states still
+leaves at the start.
+
+A state with parallel regions now also completes when the machine enters it
+again. Before, the region that finished last stopped as soon as it was started
+again, and the state did not complete on that visit.
