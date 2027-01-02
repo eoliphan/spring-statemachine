@@ -406,23 +406,12 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 			})
 			.flatMap(t -> {
 				if (StateMachineUtils.isPseudoState(t.getTarget(), PseudoStateKind.JOIN)) {
-					if (joinSyncStates.isEmpty()) {
-						List<List<State<S,E>>> joins = ((JoinPseudoState<S, E>)t.getTarget().getPseudoState()).getJoins();
-						for (List<State<S,E>> j : joins) {
-							joinSyncStates.addAll(j);
-						}
-					}
-					joinSyncTransitions.add(t);
-					boolean removed = joinSyncStates.remove(t.getSource());
-					boolean joincomplete = removed & joinSyncStates.isEmpty();
-					if (joincomplete) {
-						return Flux.fromIterable(joinSyncTransitions)
+					List<Transition<S, E>> joined = joinIfComplete(t);
+					if (joined != null) {
+						return Flux.fromIterable(joined)
 							.flatMap(tt -> {
 								StateContext<S, E> stateContext = buildStateContext(queuedMessage, tt, relayStateMachine);
 								return tt.transit(stateContext).then(stateMachineExecutorTransit.transit(tt, stateContext, queuedMessage));
-							})
-							.doFinally(s -> {
-								joinSyncTransitions.clear();
 							})
 							.then(Mono.just(true));
 					} else {
@@ -449,6 +438,28 @@ public class ReactiveStateMachineExecutor<S, E> extends LifecycleObjectSupport i
 			})
 			.takeUntil(transit -> transit)
 			.last(false);
+	}
+
+	/**
+	 * Records that a source state of a join has completed. Parallel regions can
+	 * call this at the same time.
+	 *
+	 * @return all transitions into the join if this was the last source state, or
+	 *         null if the join still waits
+	 */
+	private List<Transition<S, E>> joinIfComplete(Transition<S, E> transition) {
+		synchronized (joinSyncStates) {
+			if (joinSyncStates.isEmpty()) {
+				((JoinPseudoState<S, E>) transition.getTarget().getPseudoState()).getJoins().forEach(joinSyncStates::addAll);
+			}
+			joinSyncTransitions.add(transition);
+			if (!joinSyncStates.remove(transition.getSource()) || !joinSyncStates.isEmpty()) {
+				return null;
+			}
+			List<Transition<S, E>> joined = new ArrayList<>(joinSyncTransitions);
+			joinSyncTransitions.clear();
+			return joined;
+		}
 	}
 
 	/**

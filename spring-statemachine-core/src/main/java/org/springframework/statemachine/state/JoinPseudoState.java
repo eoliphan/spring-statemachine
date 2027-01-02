@@ -125,6 +125,7 @@ public class JoinPseudoState<S, E> extends AbstractPseudoState<S, E> {
 
 						@Override
 						public void onComplete(StateContext<S, E> context) {
+							boolean completed = false;
 							synchronized (track) {
 								Iterator<List<State<S, E>>> iterator = track.iterator();
 								while(iterator.hasNext()) {
@@ -133,10 +134,13 @@ public class JoinPseudoState<S, E> extends AbstractPseudoState<S, E> {
 										iterator.remove();
 									}
 								}
+								if (!notified && track.isEmpty()) {
+									notified = true;
+									completed = true;
+								}
 							}
-							if (!notified && track.isEmpty()) {
+							if (completed) {
 								log.debug("Join complete");
-								notified = true;
 								notifyContext(new DefaultPseudoStateContext<S, E>(JoinPseudoState.this, PseudoAction.JOIN_COMPLETED));
 							}
 						}
@@ -146,27 +150,31 @@ public class JoinPseudoState<S, E> extends AbstractPseudoState<S, E> {
 		}
 
 		void reset() {
-			track.clear();
-			for (List<State<S, E>> list : joins) {
-				track.add(new ArrayList<State<S,E>>(list));
+			synchronized (track) {
+				track.clear();
+				for (List<State<S, E>> list : joins) {
+					track.add(new ArrayList<State<S,E>>(list));
+				}
+				notified = false;
 			}
-			notified = false;
 		}
 
 		void reset(Collection<S> ids) {
-			// put pack all as normal reset
-			reset();
+			synchronized (track) {
+				// put pack all as normal reset
+				reset();
 
-			// remove given states to reflect correct join stage
-			Iterator<List<State<S, E>>> trackIter = track.iterator();
-			while (trackIter.hasNext()) {
-				List<State<S, E>> list = trackIter.next();
-				Iterator<State<S, E>> iterator = list.iterator();
-				while (iterator.hasNext()) {
-					State<S, E> next = iterator.next();
-					if (ids.contains(next.getId())) {
-						iterator.remove();
-						trackIter.remove();
+				// remove given states to reflect correct join stage
+				Iterator<List<State<S, E>>> trackIter = track.iterator();
+				while (trackIter.hasNext()) {
+					List<State<S, E>> list = trackIter.next();
+					Iterator<State<S, E>> iterator = list.iterator();
+					while (iterator.hasNext()) {
+						State<S, E> next = iterator.next();
+						if (ids.contains(next.getId())) {
+							iterator.remove();
+							trackIter.remove();
+						}
 					}
 				}
 			}
