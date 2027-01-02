@@ -135,6 +135,10 @@ machine has one. Before, it could return the state that the machine saved at
 its last stop while `isComplete()` was true. The machine still returns the
 saved state when it has no current state and `isComplete()` is true.
 
+A join now completes exactly once when its source states complete at the same
+time in parallel regions. Before, the machine could stay in the state with the
+parallel regions, or the join could complete twice.
+
 The tasks recipe writes its saved record one state change at a time. Before,
 tasks that changed state in parallel could be lost from a record. A task region that
 waits to write when the machine stops does not write after the stop.
